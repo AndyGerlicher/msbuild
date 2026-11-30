@@ -332,13 +332,22 @@ impl ConditionEvaluator<'_, '_> {
         };
         match name.to_ascii_lowercase().as_str() {
             "exists" => {
-                let p = arg(0)?;
-                let p = p.trim();
-                if p.is_empty() {
-                    return Ok(false);
+                // Like MSBuild: the argument expands to a ';'-separated file list; true only if it's non-empty and every
+                // file or directory exists.
+                let escaped = match args.first() {
+                    Some(Node::Leaf(s)) => self.expander.expand_all(s)?.into_owned(),
+                    Some(other) => self.eval_str(other)?,
+                    None => return Err(EvalError::invalid(format!("Missing argument in \"{cond}\""))),
+                };
+                let mut any = false;
+                for p in escaped.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+                    any = true;
+                    let full = paths::full_path(self.directory, &paths::fix_separators(&unescape(p)));
+                    if !(paths::file_exists(&full) || paths::dir_exists(&full)) {
+                        return Ok(false);
+                    }
                 }
-                let full = paths::full_path(self.directory, &paths::fix_separators(p));
-                Ok(paths::file_exists(&full) || paths::dir_exists(&full))
+                Ok(any)
             }
             "hastrailingslash" => Ok(arg(0)?.ends_with(['/', '\\'])),
             _ => Err(EvalError::invalid(format!("Unknown condition function \"{name}\" in \"{cond}\""))),

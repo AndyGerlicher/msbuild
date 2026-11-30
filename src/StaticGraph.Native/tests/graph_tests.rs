@@ -228,6 +228,10 @@ fn item_operations_match_msbuild_edge_cases() {
                <Kept Include="k2" Condition="'@(Compile->'%(Filename)')' != ''" />
                <!-- A malformed "$(" stays literal. -->
                <Literal Include="x$(Unclosed" />
+               <!-- Exists() over a file list: true only if all exist. -->
+               <Found Include="all" Condition="Exists('@(Compile)')" />
+               <Found Include="some" Condition="Exists('a.cs;missing.cs')" />
+               <Found Include="none" Condition="Exists('')" />
                <!-- Literal Remove specs from a large item list. -->
                <Compile Remove="@(Compile)" Condition="'@(Compile->Count())' == '3'" />
                <Remaining Include="@(Compile)" />
@@ -244,6 +248,7 @@ fn item_operations_match_msbuild_edge_cases() {
     };
     assert_eq!(items("Kept"), ["k1", "k2"]);
     assert_eq!(items("Literal"), ["x$(Unclosed"]);
+    assert_eq!(items("Found"), ["all"]);
     assert_eq!(items("Remaining"), ["a.cs", "b.cs"]);
     assert_eq!(items("Compile"), ["b.cs"]);
 }

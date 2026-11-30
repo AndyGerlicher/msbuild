@@ -20,6 +20,8 @@ pub struct Item {
     pub defining_file: Arc<str>,
     pub project_dir: Arc<str>,
     pub recursive_dir: Option<String>,
+    /// Lazily computed (full path, path key); `include` and `project_dir` never change after construction.
+    path_cache: std::sync::OnceLock<Arc<(String, String)>>,
 }
 
 const WELL_KNOWN: &[&str] = &[
@@ -46,7 +48,7 @@ pub fn is_well_known(name: &str) -> bool {
 
 impl Item {
     pub fn new(include: String, defining_file: Arc<str>, project_dir: Arc<str>, defaults: Option<Arc<MetadataList>>) -> Self {
-        Item { include, metadata: Vec::new(), defaults, defining_file, project_dir, recursive_dir: None }
+        Item { include, metadata: Vec::new(), defaults, defining_file, project_dir, recursive_dir: None, path_cache: Default::default() }
     }
 
     pub fn set_metadata(&mut self, name: &str, value: String) {
@@ -97,7 +99,16 @@ impl Item {
     }
 
     pub fn full_path(&self) -> String {
-        paths::full_path(&self.project_dir, &paths::fix_separators(&unescape(&self.include)))
+        self.full_path_and_key().0.clone()
+    }
+
+    /// Full path and its comparison key (lowercase, normalized), computed once per item.
+    pub fn full_path_and_key(&self) -> &(String, String) {
+        self.path_cache.get_or_init(|| {
+            let full = paths::full_path(&self.project_dir, &paths::fix_separators(&unescape(&self.include)));
+            let key = paths::path_key(&full);
+            Arc::new((full, key))
+        })
     }
 
     fn well_known(&self, name: &str) -> Option<String> {

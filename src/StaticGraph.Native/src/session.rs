@@ -87,6 +87,9 @@ fn error_json(e: &EvalError) -> String {
 impl Session {
     /// Builds the graph (retaining evaluations). Returns the session (None on failure) and the graph response JSON.
     pub fn create(request: &str, host: Option<HostSdkResolver>) -> (Option<Session>, String) {
+        if let Ok(path) = std::env::var("MSBUILD_STATIC_GRAPH_DUMP_REQUEST") {
+            let _ = std::fs::write(path, request);
+        }
         let req = match serde_json::from_str::<GraphRequest>(request) {
             Ok(r) => r,
             Err(e) => {
@@ -163,6 +166,7 @@ impl Session {
                 "globMs": crate::glob::GLOB_US.load(Relaxed) as f64 / 1000.0,
                 "globDirectoriesListed": crate::glob::GLOB_DIRS_LISTED.load(Relaxed),
                 "slowestItemTypesMs": slowest,
+                "itemPhasesMs": crate::evaluator::ITEM_OP_NAMES.iter().zip(crate::evaluator::ITEM_OP_US.iter()).map(|(n, us)| (n.to_string(), serde_json::json!(us.load(Relaxed) as f64 / 1000.0))).collect::<serde_json::Map<_, _>>(),
                 "ops": self.op_stats.lock().unwrap().iter().map(|(k, (n, us, bytes))| (k.clone(), serde_json::json!({ "count": n, "ms": *us as f64 / 1000.0, "mb": *bytes as f64 / 1048576.0 }))).collect::<serde_json::Map<_, _>>(),
             })
             .to_string());

@@ -623,8 +623,8 @@ impl<'s> Evaluator<'s> {
                 let ty: &str = &item_el.name;
                 let current = defs.entry(CiString::new(ty)).or_default();
                 for (name, value, cond) in metadata_of(item_el) {
-                    let tmp =
-                        Item { metadata: current.clone(), ..Item::new(String::new(), file.path.clone(), self.project_dir.clone(), None) };
+                    let mut tmp = Item::new(String::new(), file.path.clone(), self.project_dir.clone(), None);
+                    tmp.metadata = current.clone();
                     let e = self.expander(file, None);
                     let e = e.with_item(ty, &tmp);
                     if !cond.trim().is_empty() && !(ConditionEvaluator { expander: &e, directory: &self.project_dir }).evaluate(cond)? {
@@ -754,6 +754,13 @@ impl<'e> ItemPass<'e> {
     }
 
     fn matchers(&self, e: &Expander, spec: &str) -> Result<SpecSet> {
+        let t = std::time::Instant::now();
+        let r = self.matchers_inner(e, spec);
+        item_timing(T_MATCHERS, t);
+        r
+    }
+
+    fn matchers_inner(&self, e: &Expander, spec: &str) -> Result<SpecSet> {
         let expanded = e.expand_props(spec)?;
         let mut out = SpecSet::default();
         for frag in split_fragments(&expanded) {
@@ -797,9 +804,15 @@ impl<'e> ItemPass<'e> {
             let expanded = e.expand_props(include).map_err(wrap)?;
 
             // Excludes are computed up front so that globs never walk into fully excluded directories.
+            let mut exclude_key: Option<String> = None;
             let (excludes, prune) = match el.attr("Exclude") {
                 Some(exclude) => {
                     let expanded_exclude = e.expand_props(exclude).map_err(wrap)?;
+                    // Without item references, the expanded text fully determines the excludes, so excluded glob
+                    // results can be shared across evaluations.
+                    if !expanded_exclude.contains("@(") {
+                        exclude_key = Some(expanded_exclude.to_string());
+                    }
                     let prune: Vec<SpecMatcher> = split_fragments(&expanded_exclude)
                         .into_iter()
                         .filter(|f| whole_item_expression(f).is_none())
@@ -807,10 +820,15 @@ impl<'e> ItemPass<'e> {
                         .collect();
                     (self.matchers(&e, exclude).map_err(wrap)?, prune)
                 }
-                None => (SpecSet::default(), Vec::new()),
+                None => {
+                    exclude_key = Some(String::new());
+                    (SpecSet::default(), Vec::new())
+                }
             };
 
             let mut new_items: Vec<Item> = Vec::new();
+            // Whether each new item still needs the Exclude filter (glob results may come pre-filtered).
+            let mut needs_exclude: Vec<bool> = Vec::new();
             for frag in split_fragments(&expanded) {
                 if let Some(body) = whole_item_expression(frag) {
                     let (vals, _) = e.eval_item_expression(body).map_err(wrap)?;
@@ -827,28 +845,43 @@ impl<'e> ItemPass<'e> {
                             it.recursive_dir = src.recursive_dir.clone();
                         }
                         new_items.push(it);
+                        needs_exclude.push(true);
                     }
                 } else if has_wildcards(frag) {
-                    for g in glob::expand_pruned(project_dir, &unescape(frag), &prune) {
+                    let pattern = unescape(frag);
+                    let (matches, filtered) = match &exclude_key {
+                        Some(k) => (glob::expand_excluding(project_dir, &pattern, &prune, &excludes, k), true),
+                        None => (Arc::new(glob::expand_pruned(project_dir, &pattern, &prune)), false),
+                    };
+                    for g in matches.iter() {
                         let mut it =
                             Item::new(escape(&g.include).into_owned(), op.file.path.clone(), project_dir.clone(), defaults.clone());
-                        it.recursive_dir = Some(g.recursive_dir);
+                        it.recursive_dir = Some(g.recursive_dir.clone());
                         new_items.push(it);
+                        needs_exclude.push(!filtered);
                     }
                 } else {
                     new_items.push(Item::new(frag.to_string(), op.file.path.clone(), project_dir.clone(), defaults.clone()));
+                    needs_exclude.push(true);
                 }
             }
 
+            let t_ex = std::time::Instant::now();
             if !excludes.is_empty() {
+                let mut flags = needs_exclude.into_iter();
                 new_items.retain(|it| {
-                    let full = it.full_path();
-                    let key = paths::path_key(&full);
-                    !excludes.matches(&full, &key)
+                    if !flags.next().unwrap_or(true) {
+                        return true;
+                    }
+                    let (full, key) = it.full_path_and_key();
+                    !excludes.matches(full, key)
                 });
             }
 
+            item_timing(T_EXCLUDE, t_ex);
+            let t_md = std::time::Instant::now();
             self.apply_metadata(&e, ty, el, &mut new_items).map_err(wrap)?;
+            item_timing(T_METADATA, t_md);
             list.extend(new_items);
             return Ok(());
         }
@@ -858,21 +891,22 @@ impl<'e> ItemPass<'e> {
                 return Err(wrap(EvalError::unsupported("Item Remove with MatchOnMetadata is not supported by the native evaluator")));
             }
             let ms = self.matchers(&e, remove).map_err(wrap)?;
+            let t = std::time::Instant::now();
             list.retain(|it| {
-                let full = it.full_path();
-                let key = paths::path_key(&full);
-                !ms.matches(&full, &key)
+                let (full, key) = it.full_path_and_key();
+                !ms.matches(full, key)
             });
+            item_timing(T_REMOVE, t);
             return Ok(());
         }
 
         if let Some(update) = el.attr("Update") {
             let ms = self.matchers(&e, update).map_err(wrap)?;
+            let t_up = std::time::Instant::now();
             let mut matched: Vec<usize> = Vec::new();
             for (idx, it) in list.iter().enumerate() {
-                let full = it.full_path();
-                let key = paths::path_key(&full);
-                if ms.matches(&full, &key) {
+                let (full, key) = it.full_path_and_key();
+                if ms.matches(full, key) {
                     if per_item_condition {
                         let ie = e.with_item(ty, it);
                         if !(ConditionEvaluator { expander: &ie, directory: project_dir }).evaluate(cond).map_err(wrap)? {
@@ -890,6 +924,7 @@ impl<'e> ItemPass<'e> {
             for (k, it) in matched.into_iter().zip(subset) {
                 list[k] = it;
             }
+            item_timing(T_UPDATE, t_up);
             return Ok(());
         }
 
@@ -922,4 +957,17 @@ impl<'e> ItemPass<'e> {
         }
         Ok(())
     }
+}
+
+/// Inclusive timings of item operation phases (diagnostics; nested item references are counted in their own phases).
+pub static ITEM_OP_US: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+pub const ITEM_OP_NAMES: [&str; 5] = ["excludeMs", "metadataMs", "removeMs", "updateMs", "matchersMs"];
+const T_EXCLUDE: usize = 0;
+const T_METADATA: usize = 1;
+const T_REMOVE: usize = 2;
+const T_UPDATE: usize = 3;
+const T_MATCHERS: usize = 4;
+
+fn item_timing(slot: usize, start: std::time::Instant) {
+    ITEM_OP_US[slot].fetch_add(start.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
 }

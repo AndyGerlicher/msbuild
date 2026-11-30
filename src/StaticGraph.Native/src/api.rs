@@ -16,7 +16,7 @@ use crate::paths;
 use crate::props::GlobalProps;
 use crate::sdk::{HostSdkResolver, SdkResolver};
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Deserialize, Serialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EntryPointRequest {
     pub project_path: String,
@@ -24,7 +24,7 @@ pub struct EntryPointRequest {
 }
 
 /// Describes the MSBuild installation/toolset to emulate.
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Deserialize, Serialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ToolsetRequest {
     /// MSBuild bin directory (e.g. `<dotnet>/sdk/<version>`). Used to derive defaults for everything below.
@@ -40,7 +40,7 @@ pub struct ToolsetRequest {
     pub environment: Option<BTreeMap<String, String>>,
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Deserialize, Serialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GraphRequest {
     pub entry_points: Vec<EntryPointRequest>,

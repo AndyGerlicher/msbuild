@@ -4,6 +4,10 @@
 //! item types graph construction needs) and builds the same `ProjectGraph` MSBuild's managed GraphBuilder does.
 //! Exposed as a Rust library, a C ABI (`ffi`), and a CLI (`msbuild-graph`).
 
+// Item evaluation allocates heavily from many host threads at once; the system heap scales poorly under that load.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 pub mod api;
 pub mod ci;
 pub mod condition;

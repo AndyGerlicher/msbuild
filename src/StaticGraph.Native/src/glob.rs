@@ -108,6 +108,39 @@ fn glob_cache() -> &'static std::sync::RwLock<std::collections::HashMap<String, 
 
 pub fn clear_cache() {
     glob_cache().write().unwrap().clear();
+    excluded_cache().write().unwrap().clear();
+}
+
+type ExcludedCache = std::sync::RwLock<std::collections::HashMap<String, std::sync::Arc<Vec<GlobMatch>>>>;
+static EXCLUDED_CACHE: std::sync::OnceLock<ExcludedCache> = std::sync::OnceLock::new();
+
+fn excluded_cache() -> &'static ExcludedCache {
+    EXCLUDED_CACHE.get_or_init(Default::default)
+}
+
+/// Glob matches with `excludes` already applied, cached by directory, pattern and `exclude_key` (the expanded Exclude
+/// text, which must fully determine `excludes`), like MSBuild's EvaluationContext caching of include/exclude globs.
+pub fn expand_excluding(
+    project_dir: &str,
+    pattern: &str,
+    prune: &[SpecMatcher],
+    excludes: &SpecSet,
+    exclude_key: &str,
+) -> std::sync::Arc<Vec<GlobMatch>> {
+    let key = format!("{}|{}|{}", crate::ci::lower(project_dir), pattern, exclude_key);
+    if let Some(v) = excluded_cache().read().unwrap().get(&key) {
+        return v.clone();
+    }
+    let mut matches = expand_pruned(project_dir, pattern, prune);
+    if !excludes.is_empty() {
+        matches.retain(|g| {
+            let full = paths::full_path(project_dir, &g.include);
+            !excludes.matches(&full, &paths::path_key(&full))
+        });
+    }
+    let matches = std::sync::Arc::new(matches);
+    excluded_cache().write().unwrap().insert(key, matches.clone());
+    matches
 }
 
 fn expand_uncached(project_dir: &str, pattern: &str, prune: &[SpecMatcher]) -> Vec<GlobMatch> {
