@@ -1,0 +1,3 @@
+# Keep cargo build output with the rest of the repo's (git-ignored) build output.
+[build]
+target-dir = "../../artifacts/cargo"

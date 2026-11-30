@@ -1,0 +1,114 @@
+# Native (Rust) static graph parser — prototype
+
+Status: **experimental prototype**. Not shipped, not built by default.
+
+Static graph construction (`ProjectGraph`) is dominated by evaluating every project in the graph. Build engines
+that drive MSBuild with static graph (e.g. QuickBuild's parser v2) pay that cost on every build, even when the build is
+fully cached. This prototype ports the parts of evaluation that static graph construction needs to Rust
+(`src/StaticGraph.Native`), and exposes the result through a C ABI so both MSBuild and external engines can call it.
+
+## Scope
+
+In scope: building the same graph `ProjectGraph` builds — nodes (project + global properties), edges, outer/inner build
+classification, transitive references, platform negotiation, solution configuration metadata, Full graph mode, and
+target-list propagation (`GetTargetLists` / the ProjectReferenceTargets protocol).
+
+Out of scope: the construction/object model (no `Project`/`ProjectInstance` objects, no VS live-update scenarios),
+target execution, and solution (`.sln`/`.slnx`) entry points (not yet ported; reported as `Unsupported`).
+
+## Design
+
+| Piece | Where |
+|---|---|
+| XML → owned element tree, parsed once per file per graph and shared across evaluations | `xml.rs` |
+| Evaluation passes 0–2 (properties, imports, SDK imports, Choose, item definitions) | `evaluator.rs` |
+| **Lazy** pass 3: only item types the graph needs (`ProjectReference`, `ProjectReferenceTargets`) plus whatever they reference | `evaluator.rs` |
+| `$()`, `@()`, `%()` expansion, escaping, property functions (`[MSBuild]::*`, allow-listed BCL statics, string/version instance methods) | `expander.rs`, `functions.rs` |
+| Conditions | `condition.rs` |
+| SDK resolution: host callback (MSBuild's real resolvers), `MSBuildSDKsPath`, restored NuGet SDKs via `global.json` | `sdk.rs` |
+| Port of `GraphBuilder`, `ProjectInterpretation`, `GetTargetLists` | `graph.rs` |
+| JSON request/response, C ABI, CLI | `api.rs`, `ffi.rs`, `include/msbuild_static_graph.h`, `src/bin/msbuild_graph.rs` |
+
+Lazy item evaluation is sound because properties never depend on items during evaluation, and an item operation only
+observes other item types' state at its own position, which the lazy evaluator reproduces. It skips the most expensive
+part of SDK-style evaluation (Compile/None/Content globbing) for graph purposes.
+
+File-existence checks are cached for the duration of a graph construction, like MSBuild's shared `EvaluationContext`.
+
+### Fidelity contract
+
+Anything the native evaluator does not implement faithfully fails with error kind `Unsupported` (for example an
+unknown property function). Callers treat that as "fall back to MSBuild", never as a user error. A small set of
+functions that only feed SDK-location properties (e.g. `ToolLocationHelper::GetPlatformSDKLocation`) are approximated;
+the response lists them in `approximations`.
+
+## Interop
+
+```c
+uint32_t msbuild_graph_abi_version(void);
+char* msbuild_graph_build(const char* request_json);
+char* msbuild_graph_build_ex(const char* request_json, msbuild_graph_sdk_resolver resolver, void* context);
+void msbuild_graph_free_string(char* s);
+```
+
+The request carries entry points and global properties, plus the toolset/reserved/environment properties to use. Hosts
+capture these from a `ProjectCollection` by evaluating an empty in-memory project, so the native evaluator sees exactly
+what MSBuild would. The optional SDK resolver callback lets the host resolve SDKs with MSBuild's own resolvers.
+
+`src/Build/Graph/NativeStaticGraph.cs` is the managed bridge. It uses only public MSBuild APIs, so hosts that load a
+shipped MSBuild (QuickBuild) can reuse it.
+
+## Validation ("shadow mode")
+
+`MSBUILDNATIVEGRAPHVALIDATION` makes every `ProjectGraph` also build the graph natively and compare nodes, edges,
+project types, default targets, target lists, entry/root nodes, and failure parity:
+
+| Value | Behavior |
+|---|---|
+| `log` | Report only (to `MSBUILDNATIVEGRAPHVALIDATIONLOG` as JSON lines, or stderr) |
+| `throw` | Also throw on mismatch (not on `Unsupported`) |
+| `strict` | Also throw on `Unsupported` |
+
+Graphs built with a custom `ProjectInstanceFactoryFunc` are compared but only logged, since a factory may legitimately
+change evaluation. `MSBUILDNATIVEGRAPHPATH` points at the native library.
+
+Running the existing graph test suites with `MSBUILDNATIVEGRAPHVALIDATION=throw` validates every graph they build:
+202 of 203 graphs match. The one exception is a test whose custom factory returns `null`, which is expected.
+
+## Results so far
+
+Warm runs on a developer machine. "Native" is the time spent in the native library.
+
+| Graph | Nodes / edges | Managed `ProjectGraph` | Native | Parity |
+|---|---|---|---|---|
+| dotnet/msbuild repo (all projects) | 103 / 1402 | 588 ms | 95 ms | match |
+| QuickBuild repo via QuickBuild parser v2 | 454 / 2178 | 1.3–1.6 s | ~170 ms (+~0.6 s one-time host SDK probes) | match, incl. 2020 entry targets |
+
+## Building and trying it
+
+```powershell
+cd src\StaticGraph.Native
+cargo test
+cargo build --release          # artifacts\cargo\release\msbuild_static_graph.dll, msbuild-graph.exe
+
+# CLI
+..\..\artifacts\cargo\release\msbuild-graph.exe --tools <dotnet>\sdk\<version> path\to\dirs.proj -t:Build
+
+# Shadow-validate MSBuild's graph tests
+$env:MSBUILDNATIVEGRAPHPATH = "$PWD\..\..\artifacts\cargo\release\msbuild_static_graph.dll"
+$env:MSBUILDNATIVEGRAPHVALIDATION = 'throw'
+dotnet test ..\Build.UnitTests\Microsoft.Build.Engine.UnitTests.csproj -f net11.0 -- --filter-class "Microsoft.Build.Graph.UnitTests.ProjectGraphTests"
+```
+
+`MSBUILD_STATIC_GRAPH_DUMP_REQUEST=<file>` captures the exact request a host sent, so it can be replayed with
+`msbuild-graph --request <file>`.
+
+## Known gaps / next steps
+
+* Solution entry points; `MatchOnMetadata`; registry properties (empty); some property functions (reported as `Unsupported`).
+* Host SDK probes evaluate the SDK's `Sdk.props` once per SDK/global.json. A cheaper resolver path (for example
+  hostfxr SDK resolution for `Microsoft.NET.Sdk`) would remove most of the remaining one-time overhead.
+* Engines that need full `ProjectInstance`s per node (QuickBuild runs project predictors on them) still evaluate
+  managed today. The native graph becomes a replacement only once predictions can run off native evaluation results
+  (e.g. returning the item types predictors need via `itemTypesToReturn`).
+* Unix paths (`\` → `/` adjustment in property values) are not emulated yet; development and validation were on Windows.

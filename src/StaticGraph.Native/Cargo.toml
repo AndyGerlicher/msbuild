@@ -1,0 +1,32 @@
+[package]
+name = "msbuild_static_graph"
+version = "0.1.0"
+edition = "2021"
+description = "Prototype native (Rust) MSBuild static graph parser: evaluates projects just enough to construct the MSBuild ProjectGraph."
+license = "MIT"
+publish = false
+
+[lib]
+# cdylib: consumed via the C ABI by MSBuild (P/Invoke) and external build engines (e.g. QuickBuild).
+# rlib: consumed by the CLI and the Rust tests.
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "msbuild-graph"
+path = "src/bin/msbuild_graph.rs"
+
+[dependencies]
+roxmltree = "0.20"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rayon = "1"
+regex = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+debug = 1

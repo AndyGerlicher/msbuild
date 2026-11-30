@@ -468,7 +468,23 @@ namespace Microsoft.Build.Graph
                 options.DegreeOfParallelism,
                 options.Mode,
                 cancellationToken);
-            graphBuilder.BuildGraph();
+
+            if (NativeStaticGraphValidation.CurrentMode != NativeStaticGraphValidation.Mode.Off)
+            {
+                try
+                {
+                    graphBuilder.BuildGraph();
+                }
+                catch (Exception e)
+                {
+                    NativeStaticGraphValidation.Validate(managed: null, options, e);
+                    throw;
+                }
+            }
+            else
+            {
+                graphBuilder.BuildGraph();
+            }
 
             EntryPointNodes = graphBuilder.EntryPointNodes;
             GraphRoots = graphBuilder.RootNodes;
@@ -479,6 +495,11 @@ namespace Microsoft.Build.Graph
             _projectNodesTopologicallySorted = new Lazy<IReadOnlyCollection<ProjectGraphNode>>(() => TopologicalSort(GraphRoots, ProjectNodes));
 
             ConstructionMetrics = EndMeasurement();
+
+            if (NativeStaticGraphValidation.CurrentMode != NativeStaticGraphValidation.Mode.Off)
+            {
+                NativeStaticGraphValidation.Validate(this, options, managedException: null);
+            }
 
             (Stopwatch Timer, string ETWArgs) BeginMeasurement()
             {
