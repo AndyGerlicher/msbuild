@@ -32,9 +32,7 @@ pub struct PropTable {
 
 impl PropTable {
     pub fn with_capacity(n: usize) -> Self {
-        PropTable {
-            map: HashMap::with_capacity(n),
-        }
+        PropTable { map: HashMap::with_capacity(n) }
     }
 
     pub fn get(&self, name: &str) -> Option<&Prop> {
@@ -48,14 +46,7 @@ impl PropTable {
                 p.kind = kind;
             }
             None => {
-                self.map.insert(
-                    CiString::new(name),
-                    Prop {
-                        name: name.into(),
-                        value,
-                        kind,
-                    },
-                );
+                self.map.insert(CiString::new(name), Prop { name: name.into(), value, kind });
             }
         }
     }
@@ -87,9 +78,7 @@ pub struct GlobalProps {
 
 impl GlobalProps {
     pub fn new() -> Self {
-        GlobalProps {
-            entries: Vec::new(),
-        }
+        GlobalProps { entries: Vec::new() }
     }
 
     pub fn from_pairs<I: IntoIterator<Item = (String, String)>>(pairs: I) -> Self {
@@ -142,11 +131,7 @@ impl GlobalProps {
 impl PartialEq for GlobalProps {
     fn eq(&self, other: &Self) -> bool {
         self.entries.len() == other.entries.len()
-            && self
-                .entries
-                .iter()
-                .zip(other.entries.iter())
-                .all(|((ak, av), (bk, bv))| eq_ignore_case(ak, bk) && av == bv)
+            && self.entries.iter().zip(other.entries.iter()).all(|((ak, av), (bk, bv))| eq_ignore_case(ak, bk) && av == bv)
     }
 }
 

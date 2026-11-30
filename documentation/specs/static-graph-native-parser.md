@@ -58,6 +58,32 @@ what MSBuild would. The optional SDK resolver callback lets the host resolve SDK
 `src/Build/Graph/NativeStaticGraph.cs` is the managed bridge. It uses only public MSBuild APIs, so hosts that load a
 shipped MSBuild (QuickBuild) can reuse it.
 
+Host SDK resolution probes an in-memory project that imports a nonexistent file from the SDK
+(`<Import Project="__probe__.props" Sdk="..." />` with `IgnoreMissingImports`). MSBuild reports the resolved path of the
+skipped import in `ProjectImportedEventArgs.ImportedProjectFile`, which yields the SDK directories without evaluating
+the SDK's props. On QuickBuild this cut host SDK resolution from ~1.7 s to ~10 ms.
+
+### Sessions (evaluation data for predictors)
+
+```c
+void* msbuild_graph_session_create(const char* request_json, msbuild_graph_sdk_resolver resolver, void* context, char** response);
+char* msbuild_graph_session_query(const void* session, const char* query_json);
+void msbuild_graph_session_free(void* session);
+```
+
+A session builds the graph and keeps every node's evaluation state, so hosts can query evaluated data lazily: the
+properties, targets (one by name or all, optionally without tasks), final items of a type, and
+`ExpandString`/`EvaluateCondition` equivalents (see `include/msbuild_static_graph.h`). Items are evaluated on demand per
+type. Item lists as of each item operation are cached per node: an operation only sees other item types as of its own
+position, so these prefixes are deterministic and shared by all queries.
+
+Build engines run [MSBuild Prediction](https://github.com/microsoft/MSBuildPrediction) predictors on every node, which
+needs evaluation data, not just the graph. Instead of porting ~60 predictors to Rust, MSBuildPrediction gets an
+evaluation abstraction (`IProjectData`, `IProjectItemData`, `IProjectTargetData`, `IProjectGraphNodeData`, ...) with a
+`ProjectInstance` adapter. Predictors are migrated to it, while their existing `ProjectInstance` APIs stay as bridging
+overloads. QuickBuild implements `IProjectData` over session queries, so the same C# predictors run on native
+evaluations.
+
 ## Validation ("shadow mode")
 
 `MSBUILDNATIVEGRAPHVALIDATION` makes every `ProjectGraph` also build the graph natively and compare nodes, edges,
@@ -82,7 +108,12 @@ Warm runs on a developer machine. "Native" is the time spent in the native libra
 | Graph | Nodes / edges | Managed `ProjectGraph` | Native | Parity |
 |---|---|---|---|---|
 | dotnet/msbuild repo (all projects) | 103 / 1402 | 588 ms | 95 ms | match |
-| QuickBuild repo via QuickBuild parser v2 | 454 / 2178 | 1.3–1.6 s | ~170 ms (+~0.6 s one-time host SDK probes) | match, incl. 2020 entry targets |
+| QuickBuild repo via QuickBuild parser v2 | 454 / 2178 | 1.3–1.6 s | ~250 ms (including host SDK probes) | match, incl. 2020 entry targets |
+
+With predictions (QuickBuild repo, 52 predictors that support `IProjectData`), all 165,336 predictions match. End to
+end, graph plus predictions takes ~2.0 s managed (1.3 s graph + 0.65 s predictions) vs ~1.1–1.3 s native (0.25 s
+graph + 0.85–1.1 s predictions over session queries). Prediction time is now dominated by JSON query overhead
+(~140k queries, mostly target lookups and conditions). A batched or binary query protocol is the next step.
 
 ## Building and trying it
 
@@ -106,9 +137,9 @@ dotnet test ..\Build.UnitTests\Microsoft.Build.Engine.UnitTests.csproj -f net11.
 ## Known gaps / next steps
 
 * Solution entry points; `MatchOnMetadata`; registry properties (empty); some property functions (reported as `Unsupported`).
-* Host SDK probes evaluate the SDK's `Sdk.props` once per SDK/global.json. A cheaper resolver path (for example
-  hostfxr SDK resolution for `Microsoft.NET.Sdk`) would remove most of the remaining one-time overhead.
-* Engines that need full `ProjectInstance`s per node (QuickBuild runs project predictors on them) still evaluate
-  managed today. The native graph becomes a replacement only once predictions can run off native evaluation results
-  (e.g. returning the item types predictors need via `itemTypesToReturn`).
+* Predictors that only support `ProjectInstance` (several QuickBuild-specific ones) can't run on native evaluations
+  until they're migrated to `IProjectData`. The same applies to other QuickBuild parser code that reads
+  `ProjectInstance`s directly.
+* The session query protocol is JSON per call. Batching or a binary format would remove most of the remaining
+  prediction overhead.
 * Unix paths (`\` → `/` adjustment in property values) are not emulated yet; development and validation were on Windows.

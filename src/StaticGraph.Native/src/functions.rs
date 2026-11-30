@@ -20,12 +20,7 @@ pub struct FnEnv {
 
 impl FnEnv {
     pub fn new(tools_path: String, extensions_path: String, sdks_path: String) -> Self {
-        FnEnv {
-            tools_path,
-            extensions_path,
-            sdks_path,
-            approximations: Default::default(),
-        }
+        FnEnv { tools_path, extensions_path, sdks_path, approximations: Default::default() }
     }
 
     fn approximate(&self, f: &str) {
@@ -71,11 +66,7 @@ impl Val {
             Val::Dbl(d) => format_double(*d),
             Val::Char(c) => c.to_string(),
             Val::Arr(a) => a.join(";"),
-            Val::Ver(v) => v
-                .iter()
-                .map(|x| x.to_string())
-                .collect::<Vec<_>>()
-                .join("."),
+            Val::Ver(v) => v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("."),
             Val::Match { value, .. } => value.clone(),
             Val::Date(t) => format_date(*t, "M/d/yyyy h:mm:ss tt"),
             Val::Null => String::new(),
@@ -85,11 +76,7 @@ impl Val {
     /// Escaped string form for insertion into an expression result (function results are escaped by MSBuild).
     pub fn to_escaped_string(&self) -> String {
         match self {
-            Val::Arr(a) => a
-                .iter()
-                .map(|s| escape(s).into_owned())
-                .collect::<Vec<_>>()
-                .join(";"),
+            Val::Arr(a) => a.iter().map(|s| escape(s).into_owned()).collect::<Vec<_>>().join(";"),
             Val::Raw(s) => s.clone(),
             other => escape(&other.to_plain_string()).into_owned(),
         }
@@ -112,9 +99,7 @@ fn format_double(d: f64) -> String {
 // ---------------------------------------------------------------- argument helpers
 
 fn arg<'a>(args: Option<&'a [String]>, i: usize, f: &str) -> Result<&'a str> {
-    args.and_then(|a| a.get(i))
-        .map(|s| s.as_str())
-        .ok_or_else(|| EvalError::invalid(format!("Missing argument {i} for {f}")))
+    args.and_then(|a| a.get(i)).map(|s| s.as_str()).ok_or_else(|| EvalError::invalid(format!("Missing argument {i} for {f}")))
 }
 
 fn opt_arg<'a>(args: Option<&'a [String]>, i: usize) -> Option<&'a str> {
@@ -132,8 +117,7 @@ pub fn parse_int(s: &str) -> Option<i64> {
 
 fn arg_int(args: Option<&[String]>, i: usize, f: &str) -> Result<i64> {
     let s = arg(args, i, f)?;
-    parse_int(s)
-        .ok_or_else(|| EvalError::invalid(format!("Argument \"{s}\" of {f} is not an integer")))
+    parse_int(s).ok_or_else(|| EvalError::invalid(format!("Argument \"{s}\" of {f} is not an integer")))
 }
 
 fn arg_num(args: Option<&[String]>, i: usize, f: &str) -> Result<Num> {
@@ -141,10 +125,7 @@ fn arg_num(args: Option<&[String]>, i: usize, f: &str) -> Result<Num> {
     if let Some(v) = parse_int(s) {
         return Ok(Num::I(v));
     }
-    s.trim()
-        .parse::<f64>()
-        .map(Num::D)
-        .map_err(|_| EvalError::invalid(format!("Argument \"{s}\" of {f} is not a number")))
+    s.trim().parse::<f64>().map(Num::D).map_err(|_| EvalError::invalid(format!("Argument \"{s}\" of {f} is not a number")))
 }
 
 #[derive(Clone, Copy)]
@@ -162,18 +143,11 @@ impl Num {
     }
 }
 
-fn arith(
-    args: Option<&[String]>,
-    f: &str,
-    op: fn(i64, i64) -> Option<i64>,
-    opd: fn(f64, f64) -> f64,
-) -> Result<Val> {
+fn arith(args: Option<&[String]>, f: &str, op: fn(i64, i64) -> Option<i64>, opd: fn(f64, f64) -> f64) -> Result<Val> {
     let a = arg_num(args, 0, f)?;
     let b = arg_num(args, 1, f)?;
     match (a, b) {
-        (Num::I(x), Num::I(y)) => op(x, y)
-            .map(Val::Int)
-            .ok_or_else(|| EvalError::invalid(format!("Arithmetic error in {f}"))),
+        (Num::I(x), Num::I(y)) => op(x, y).map(Val::Int).ok_or_else(|| EvalError::invalid(format!("Arithmetic error in {f}"))),
         _ => Ok(Val::Dbl(opd(a.f(), b.f()))),
     }
 }
@@ -187,9 +161,7 @@ fn ignore_case_arg(args: Option<&[String]>, i: usize) -> bool {
 pub fn parse_simple_version(s: &str) -> Option<[i64; 4]> {
     let t = s.trim();
     let t = t.strip_prefix(['v', 'V']).unwrap_or(t);
-    let end = t
-        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-        .unwrap_or(t.len());
+    let end = t.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(t.len());
     let t = &t[..end];
     if t.is_empty() {
         return None;
@@ -213,25 +185,14 @@ pub fn parse_system_version(s: &str) -> Option<Vec<i64>> {
     if parts.len() < 2 || parts.len() > 4 {
         return None;
     }
-    parts
-        .iter()
-        .map(|p| p.trim().parse::<i64>().ok().filter(|v| *v >= 0))
-        .collect()
+    parts.iter().map(|p| p.trim().parse::<i64>().ok().filter(|v| *v >= 0)).collect()
 }
 
 fn version_cmp(args: Option<&[String]>, f: &str) -> Result<std::cmp::Ordering> {
     let a = arg(args, 0, f)?;
     let b = arg(args, 1, f)?;
-    let va = parse_simple_version(a).ok_or_else(|| {
-        EvalError::invalid(format!(
-            "Version string \"{a}\" was not in a correct format"
-        ))
-    })?;
-    let vb = parse_simple_version(b).ok_or_else(|| {
-        EvalError::invalid(format!(
-            "Version string \"{b}\" was not in a correct format"
-        ))
-    })?;
+    let va = parse_simple_version(a).ok_or_else(|| EvalError::invalid(format!("Version string \"{a}\" was not in a correct format")))?;
+    let vb = parse_simple_version(b).ok_or_else(|| EvalError::invalid(format!("Version string \"{b}\" was not in a correct format")))?;
     Ok(va.cmp(&vb))
 }
 
@@ -282,19 +243,11 @@ pub fn stable_string_hash(s: &str) -> i32 {
     let mut idx = 0usize;
     let read = |i: usize| -> i32 { (chars[i] as u32 | ((chars[i + 1] as u32) << 16)) as i32 };
     while len > 0 {
-        hash1 = (hash1
-            .wrapping_shl(5)
-            .wrapping_add(hash1)
-            .wrapping_add(hash1 >> 27))
-            ^ read(idx);
+        hash1 = (hash1.wrapping_shl(5).wrapping_add(hash1).wrapping_add(hash1 >> 27)) ^ read(idx);
         if len <= 2 {
             break;
         }
-        hash2 = (hash2
-            .wrapping_shl(5)
-            .wrapping_add(hash2)
-            .wrapping_add(hash2 >> 27))
-            ^ read(idx + 2);
+        hash2 = (hash2.wrapping_shl(5).wrapping_add(hash2).wrapping_add(hash2 >> 27)) ^ read(idx + 2);
         idx += 4;
         len -= 4;
     }
@@ -308,12 +261,7 @@ fn get_directory_name_of_file_above(start: &str, file: &str) -> String {
             return dir.trim_end_matches(paths::is_sep).to_string();
         }
         match paths::directory_name(dir.trim_end_matches(paths::is_sep)) {
-            Some(parent)
-                if parent.len() < dir.trim_end_matches(paths::is_sep).len()
-                    && !parent.is_empty() =>
-            {
-                dir = parent.to_string()
-            }
+            Some(parent) if parent.len() < dir.trim_end_matches(paths::is_sep).len() && !parent.is_empty() => dir = parent.to_string(),
             _ => return String::new(),
         }
     }
@@ -323,24 +271,12 @@ fn base64_encode(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in data.chunks(3) {
-        let b = [
-            chunk[0],
-            *chunk.get(1).unwrap_or(&0),
-            *chunk.get(2).unwrap_or(&0),
-        ];
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
         let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
         out.push(T[(n >> 18) as usize & 63] as char);
         out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 {
-            T[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            T[n as usize & 63] as char
-        } else {
-            '='
-        });
+        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
     }
     out
 }
@@ -371,10 +307,7 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
 }
 
 fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 fn civil(t: i64) -> (i64, u32, u32, u32, u32, u32) {
@@ -390,14 +323,7 @@ fn civil(t: i64) -> (i64, u32, u32, u32, u32, u32) {
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     let y = if m <= 2 { y + 1 } else { y };
-    (
-        y,
-        m,
-        d,
-        (secs / 3600) as u32,
-        ((secs % 3600) / 60) as u32,
-        (secs % 60) as u32,
-    )
+    (y, m, d, (secs / 3600) as u32, ((secs % 3600) / 60) as u32, (secs % 60) as u32)
 }
 
 fn format_date(t: i64, fmt: &str) -> String {
@@ -412,44 +338,16 @@ fn format_date(t: i64, fmt: &str) -> String {
             n += 1;
         }
         match c {
-            'y' => out.push_str(&if n <= 2 {
-                format!("{:02}", y % 100)
-            } else {
-                format!("{:0width$}", y, width = n)
-            }),
-            'M' => out.push_str(&if n == 1 {
-                mo.to_string()
-            } else {
-                format!("{:02}", mo)
-            }),
-            'd' => out.push_str(&if n == 1 {
-                d.to_string()
-            } else {
-                format!("{:02}", d)
-            }),
-            'H' => out.push_str(&if n == 1 {
-                h.to_string()
-            } else {
-                format!("{:02}", h)
-            }),
+            'y' => out.push_str(&if n <= 2 { format!("{:02}", y % 100) } else { format!("{:0width$}", y, width = n) }),
+            'M' => out.push_str(&if n == 1 { mo.to_string() } else { format!("{:02}", mo) }),
+            'd' => out.push_str(&if n == 1 { d.to_string() } else { format!("{:02}", d) }),
+            'H' => out.push_str(&if n == 1 { h.to_string() } else { format!("{:02}", h) }),
             'h' => {
                 let hh = if h % 12 == 0 { 12 } else { h % 12 };
-                out.push_str(&if n == 1 {
-                    hh.to_string()
-                } else {
-                    format!("{:02}", hh)
-                })
+                out.push_str(&if n == 1 { hh.to_string() } else { format!("{:02}", hh) })
             }
-            'm' => out.push_str(&if n == 1 {
-                mi.to_string()
-            } else {
-                format!("{:02}", mi)
-            }),
-            's' => out.push_str(&if n == 1 {
-                s.to_string()
-            } else {
-                format!("{:02}", s)
-            }),
+            'm' => out.push_str(&if n == 1 { mi.to_string() } else { format!("{:02}", mi) }),
+            's' => out.push_str(&if n == 1 { s.to_string() } else { format!("{:02}", s) }),
             't' => out.push_str(if h < 12 { "AM" } else { "PM" }),
             other => {
                 for _ in 0..n {
@@ -492,10 +390,7 @@ fn normalize_type(t: &str) -> String {
     let l = t.to_ascii_lowercase();
     match l.as_str() {
         "msbuild" | "microsoft.build.evaluation.intrinsicfunctions" => "msbuild".into(),
-        _ => l
-            .strip_prefix("system.")
-            .map(|s| s.to_string())
-            .unwrap_or(l),
+        _ => l.strip_prefix("system.").map(|s| s.to_string()).unwrap_or(l),
     }
 }
 
@@ -503,20 +398,11 @@ fn resolve(ctx: &CallCtx, p: &str) -> String {
     paths::full_path(ctx.project_dir, &paths::fix_separators(p))
 }
 
-pub fn call_static(
-    ctx: &CallCtx,
-    type_name: &str,
-    method: &str,
-    args: Option<&[String]>,
-) -> Result<Val> {
+pub fn call_static(ctx: &CallCtx, type_name: &str, method: &str, args: Option<&[String]>) -> Result<Val> {
     let ty = normalize_type(type_name);
     let m = method.to_ascii_lowercase();
     let f = format!("[{type_name}]::{method}");
-    let unsupported = || {
-        Err(EvalError::unsupported(format!(
-            "Property function {f} is not supported by the native graph evaluator"
-        )))
-    };
+    let unsupported = || Err(EvalError::unsupported(format!("Property function {f} is not supported by the native graph evaluator")));
 
     let r = match (ty.as_str(), m.as_str()) {
         // ------------------------------------------------ [MSBuild]
@@ -534,15 +420,9 @@ pub fn call_static(
         ("msbuild", "unescape") => Val::Raw(unescape(arg(args, 0, &f)?).into_owned()),
         ("msbuild", "valueordefault") => {
             let a = arg(args, 0, &f)?;
-            Val::Str(if a.is_empty() {
-                opt_arg(args, 1).unwrap_or("").to_string()
-            } else {
-                a.to_string()
-            })
+            Val::Str(if a.is_empty() { opt_arg(args, 1).unwrap_or("").to_string() } else { a.to_string() })
         }
-        ("msbuild", "ensuretrailingslash") => Val::Str(paths::ensure_trailing_slash(
-            &paths::fix_separators(arg(args, 0, &f)?),
-        )),
+        ("msbuild", "ensuretrailingslash") => Val::Str(paths::ensure_trailing_slash(&paths::fix_separators(arg(args, 0, &f)?))),
         ("msbuild", "normalizepath") | ("msbuild", "normalizedirectory") => {
             let parts = args.unwrap_or(&[]);
             let mut combined = String::new();
@@ -555,25 +435,16 @@ pub fn call_static(
             }
             Val::Str(full)
         }
-        ("msbuild", "makerelative") => {
-            Val::Str(paths::make_relative(arg(args, 0, &f)?, arg(args, 1, &f)?))
+        ("msbuild", "makerelative") => Val::Str(paths::make_relative(arg(args, 0, &f)?, arg(args, 1, &f)?)),
+        ("msbuild", "getdirectorynameoffileabove") => {
+            Val::Str(get_directory_name_of_file_above(&resolve(ctx, arg(args, 0, &f)?), arg(args, 1, &f)?))
         }
-        ("msbuild", "getdirectorynameoffileabove") => Val::Str(get_directory_name_of_file_above(
-            &resolve(ctx, arg(args, 0, &f)?),
-            arg(args, 1, &f)?,
-        )),
         ("msbuild", "getpathoffileabove") => {
             let file = arg(args, 0, &f)?;
-            let start = opt_arg(args, 1)
-                .filter(|s| !s.is_empty())
-                .map(|s| resolve(ctx, s))
-                .unwrap_or_else(|| ctx.this_file_dir.to_string());
+            let start =
+                opt_arg(args, 1).filter(|s| !s.is_empty()).map(|s| resolve(ctx, s)).unwrap_or_else(|| ctx.this_file_dir.to_string());
             let dir = get_directory_name_of_file_above(&start, file);
-            Val::Str(if dir.is_empty() {
-                dir
-            } else {
-                paths::combine(&dir, file)
-            })
+            Val::Str(if dir.is_empty() { dir } else { paths::combine(&dir, file) })
         }
         ("msbuild", "isosplatform") => Val::Bool(os_platform_matches(arg(args, 0, &f)?)),
         ("msbuild", "isosunixlike") => Val::Bool(!cfg!(windows)),
@@ -581,23 +452,19 @@ pub fn call_static(
         ("msbuild", "getvsinstallroot") => Val::Str(String::new()),
         ("msbuild", "getmsbuildextensionspath") => Val::Str(ctx.env.extensions_path.clone()),
         ("msbuild", "getmsbuildsdkspath") => Val::Str(ctx.env.sdks_path.clone()),
-        ("msbuild", "gettoolsdirectory32")
-        | ("msbuild", "gettoolsdirectory64")
-        | ("msbuild", "getcurrenttoolsdirectory") => Val::Str(ctx.env.tools_path.clone()),
-        ("msbuild", "getprogramfiles32") => {
-            Val::Str(std::env::var("ProgramFiles(x86)").unwrap_or_default())
+        ("msbuild", "gettoolsdirectory32") | ("msbuild", "gettoolsdirectory64") | ("msbuild", "getcurrenttoolsdirectory") => {
+            Val::Str(ctx.env.tools_path.clone())
         }
+        ("msbuild", "getprogramfiles32") => Val::Str(std::env::var("ProgramFiles(x86)").unwrap_or_default()),
         ("msbuild", "versionequals") => Val::Bool(version_cmp(args, &f)?.is_eq()),
         ("msbuild", "versionnotequals") => Val::Bool(!version_cmp(args, &f)?.is_eq()),
         ("msbuild", "versiongreaterthan") => Val::Bool(version_cmp(args, &f)?.is_gt()),
         ("msbuild", "versiongreaterthanorequals") => Val::Bool(version_cmp(args, &f)?.is_ge()),
         ("msbuild", "versionlessthan") => Val::Bool(version_cmp(args, &f)?.is_lt()),
         ("msbuild", "versionlessthanorequals") => Val::Bool(version_cmp(args, &f)?.is_le()),
-        ("msbuild", "gettargetframeworkidentifier") => Val::Str(
-            frameworks::parse(arg(args, 0, &f)?)
-                .map(|fw| fw.identifier)
-                .unwrap_or_else(|| "Unsupported".into()),
-        ),
+        ("msbuild", "gettargetframeworkidentifier") => {
+            Val::Str(frameworks::parse(arg(args, 0, &f)?).map(|fw| fw.identifier).unwrap_or_else(|| "Unsupported".into()))
+        }
         ("msbuild", "gettargetframeworkversion") => {
             let parts = opt_arg(args, 1).and_then(parse_int).unwrap_or(2) as usize;
             Val::Str(
@@ -606,11 +473,9 @@ pub fn call_static(
                     .unwrap_or_else(|| "0.0".into()),
             )
         }
-        ("msbuild", "gettargetplatformidentifier") => Val::Str(
-            frameworks::parse(arg(args, 0, &f)?)
-                .map(|fw| fw.platform)
-                .unwrap_or_default(),
-        ),
+        ("msbuild", "gettargetplatformidentifier") => {
+            Val::Str(frameworks::parse(arg(args, 0, &f)?).map(|fw| fw.platform).unwrap_or_default())
+        }
         ("msbuild", "gettargetplatformversion") => {
             let parts = opt_arg(args, 1).and_then(parse_int).unwrap_or(2) as usize;
             Val::Str(
@@ -619,15 +484,10 @@ pub fn call_static(
                     .unwrap_or_else(|| frameworks::format_version(&[0; 4], parts)),
             )
         }
-        ("msbuild", "istargetframeworkcompatible") => {
-            match (
-                frameworks::parse(arg(args, 0, &f)?),
-                frameworks::parse(arg(args, 1, &f)?),
-            ) {
-                (Some(a), Some(b)) => Val::Bool(frameworks::is_compatible(&a, &b)),
-                _ => Val::Bool(false),
-            }
-        }
+        ("msbuild", "istargetframeworkcompatible") => match (frameworks::parse(arg(args, 0, &f)?), frameworks::parse(arg(args, 1, &f)?)) {
+            (Some(a), Some(b)) => Val::Bool(frameworks::is_compatible(&a, &b)),
+            _ => Val::Bool(false),
+        },
         ("msbuild", "stablestringhash") => {
             if nargs(args) > 1 && !arg(args, 1, &f)?.eq_ignore_ascii_case("legacy") {
                 return unsupported();
@@ -636,18 +496,12 @@ pub fn call_static(
         }
         ("msbuild", "arefeaturesenabled") => {
             let wave = parse_simple_version(arg(args, 0, &f)?).unwrap_or([0; 4]);
-            let disabled_from = std::env::var("MSBUILDDISABLEFEATURESFROMVERSION")
-                .ok()
-                .and_then(|v| parse_simple_version(&v));
+            let disabled_from = std::env::var("MSBUILDDISABLEFEATURESFROMVERSION").ok().and_then(|v| parse_simple_version(&v));
             Val::Bool(disabled_from.is_none_or(|d| wave < d))
         }
         ("msbuild", "converttobase64") => Val::Str(base64_encode(arg(args, 0, &f)?.as_bytes())),
         ("msbuild", "convertfrombase64") => Val::Str(
-            String::from_utf8_lossy(
-                &base64_decode(arg(args, 0, &f)?)
-                    .ok_or_else(|| EvalError::invalid("Invalid base64"))?,
-            )
-            .into_owned(),
+            String::from_utf8_lossy(&base64_decode(arg(args, 0, &f)?).ok_or_else(|| EvalError::invalid("Invalid base64"))?).into_owned(),
         ),
         ("msbuild", "substringbyasciichars") => {
             let s: Vec<char> = arg(args, 0, &f)?.chars().collect();
@@ -658,10 +512,7 @@ pub fn call_static(
             } else {
                 let end = (start + len).min(s.len());
                 Val::Str(
-                    s[start..end]
-                        .iter()
-                        .map(|&c| if (' '..='~').contains(&c) && !"<>:\"/\\|?*".contains(c) { c } else { '_' })
-                        .collect(),
+                    s[start..end].iter().map(|&c| if (' '..='~').contains(&c) && !"<>:\"/\\|?*".contains(c) { c } else { '_' }).collect(),
                 )
             }
         }
@@ -715,63 +566,39 @@ pub fn call_static(
                 Val::Null
             } else {
                 let fixed = paths::fix_separators(p);
-                Val::Str(
-                    paths::directory_name(&fixed)
-                        .map(|d| d.to_string())
-                        .unwrap_or_default(),
-                )
+                Val::Str(paths::directory_name(&fixed).map(|d| d.to_string()).unwrap_or_default())
             }
         }
         ("io.path", "getfilename") => Val::Str(paths::file_name(arg(args, 0, &f)?).to_string()),
-        ("io.path", "getfilenamewithoutextension") => {
-            Val::Str(paths::file_name_without_extension(arg(args, 0, &f)?).to_string())
-        }
+        ("io.path", "getfilenamewithoutextension") => Val::Str(paths::file_name_without_extension(arg(args, 0, &f)?).to_string()),
         ("io.path", "getextension") => Val::Str(paths::extension(arg(args, 0, &f)?).to_string()),
         ("io.path", "hasextension") => Val::Bool(!paths::extension(arg(args, 0, &f)?).is_empty()),
         ("io.path", "ispathrooted") => Val::Bool(paths::is_rooted(arg(args, 0, &f)?)),
         ("io.path", "ispathfullyqualified") => {
             let p = arg(args, 0, &f)?;
-            Val::Bool(
-                paths::is_rooted(p)
-                    && (!cfg!(windows)
-                        || p.as_bytes().get(1) == Some(&b':')
-                        || p.starts_with("\\\\")),
-            )
+            Val::Bool(paths::is_rooted(p) && (!cfg!(windows) || p.as_bytes().get(1) == Some(&b':') || p.starts_with("\\\\")))
         }
         ("io.path", "changeextension") => {
             let p = arg(args, 0, &f)?;
             let ext = arg(args, 1, &f)?;
             let cur = paths::extension(p);
             let base = &p[..p.len() - cur.len()];
-            let ext = if ext.is_empty() || ext.starts_with('.') {
-                ext.to_string()
-            } else {
-                format!(".{ext}")
-            };
+            let ext = if ext.is_empty() || ext.starts_with('.') { ext.to_string() } else { format!(".{ext}") };
             Val::Str(format!("{base}{ext}"))
         }
         ("io.path", "getpathroot") => Val::Str(paths::path_root(arg(args, 0, &f)?).to_string()),
-        ("io.path", "gettemppath") => Val::Str(paths::ensure_trailing_slash(
-            &std::env::temp_dir().to_string_lossy(),
-        )),
+        ("io.path", "gettemppath") => Val::Str(paths::ensure_trailing_slash(&std::env::temp_dir().to_string_lossy())),
         ("io.path", "directoryseparatorchar") => Val::Char(paths::SEP),
         ("io.path", "altdirectoryseparatorchar") => Val::Char('/'),
         ("io.path", "pathseparator") => Val::Char(if cfg!(windows) { ';' } else { ':' }),
         ("io.path", "getrelativepath") => Val::Str(
-            paths::make_relative(
-                &resolve(ctx, arg(args, 0, &f)?),
-                &resolve(ctx, arg(args, 1, &f)?),
-            )
-            .trim_end_matches(paths::is_sep)
-            .to_string(),
+            paths::make_relative(&resolve(ctx, arg(args, 0, &f)?), &resolve(ctx, arg(args, 1, &f)?))
+                .trim_end_matches(paths::is_sep)
+                .to_string(),
         ),
         ("io.path", "trimendingdirectoryseparator") => {
             let p = arg(args, 0, &f)?;
-            Val::Str(if p.len() > paths::path_root(p).len() {
-                p.trim_end_matches(paths::is_sep).to_string()
-            } else {
-                p.to_string()
-            })
+            Val::Str(if p.len() > paths::path_root(p).len() { p.trim_end_matches(paths::is_sep).to_string() } else { p.to_string() })
         }
 
         // ------------------------------------------------ System.IO.File / Directory
@@ -779,10 +606,9 @@ pub fn call_static(
             let p = arg(args, 0, &f)?;
             !p.is_empty() && paths::file_exists(&resolve(ctx, p))
         }),
-        ("io.file", "readalltext") => Val::Str(
-            std::fs::read_to_string(resolve(ctx, arg(args, 0, &f)?))
-                .map_err(|e| EvalError::invalid(format!("{f}: {e}")))?,
-        ),
+        ("io.file", "readalltext") => {
+            Val::Str(std::fs::read_to_string(resolve(ctx, arg(args, 0, &f)?)).map_err(|e| EvalError::invalid(format!("{f}: {e}")))?)
+        }
         ("io.directory", "exists") => Val::Bool({
             let p = arg(args, 0, &f)?;
             !p.is_empty() && paths::dir_exists(&resolve(ctx, p))
@@ -794,45 +620,25 @@ pub fn call_static(
             Err(_) => Val::Null,
         },
         ("environment", "newline") => Val::Str(if cfg!(windows) { "\r\n" } else { "\n" }.into()),
-        ("environment", "processorcount") => Val::Int(
-            std::thread::available_parallelism()
-                .map(|n| n.get() as i64)
-                .unwrap_or(1),
-        ),
-        ("environment", "is64bitoperatingsystem") | ("environment", "is64bitprocess") => {
-            Val::Bool(cfg!(target_pointer_width = "64"))
+        ("environment", "processorcount") => Val::Int(std::thread::available_parallelism().map(|n| n.get() as i64).unwrap_or(1)),
+        ("environment", "is64bitoperatingsystem") | ("environment", "is64bitprocess") => Val::Bool(cfg!(target_pointer_width = "64")),
+        ("environment", "machinename") => {
+            Val::Str(std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default())
         }
-        ("environment", "machinename") => Val::Str(
-            std::env::var("COMPUTERNAME")
-                .or_else(|_| std::env::var("HOSTNAME"))
-                .unwrap_or_default(),
-        ),
-        ("environment", "username") => Val::Str(
-            std::env::var("USERNAME")
-                .or_else(|_| std::env::var("USER"))
-                .unwrap_or_default(),
-        ),
-        ("environment", "currentdirectory") => Val::Str(
-            std::env::current_dir()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-        ),
+        ("environment", "username") => Val::Str(std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default()),
+        ("environment", "currentdirectory") => {
+            Val::Str(std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default())
+        }
         ("environment", "getfolderpath") => Val::Str(special_folder(arg(args, 0, &f)?)),
 
         // ------------------------------------------------ misc BCL
-        ("version", "parse") => Val::Ver(
-            parse_system_version(arg(args, 0, &f)?)
-                .ok_or_else(|| EvalError::invalid(format!("{f}: invalid version")))?,
-        ),
-        ("text.regularexpressions.regex", "ismatch") => {
-            Val::Bool(regex(arg(args, 1, &f)?, &f)?.is_match(arg(args, 0, &f)?))
+        ("version", "parse") => {
+            Val::Ver(parse_system_version(arg(args, 0, &f)?).ok_or_else(|| EvalError::invalid(format!("{f}: invalid version")))?)
         }
+        ("text.regularexpressions.regex", "ismatch") => Val::Bool(regex(arg(args, 1, &f)?, &f)?.is_match(arg(args, 0, &f)?)),
         ("text.regularexpressions.regex", "replace") => {
             let re = regex(arg(args, 1, &f)?, &f)?;
-            Val::Str(
-                re.replace_all(arg(args, 0, &f)?, arg(args, 2, &f)?)
-                    .into_owned(),
-            )
+            Val::Str(re.replace_all(arg(args, 0, &f)?, arg(args, 2, &f)?).into_owned())
         }
         ("text.regularexpressions.regex", "match") => {
             let re = regex(arg(args, 1, &f)?, &f)?;
@@ -840,29 +646,18 @@ pub fn call_static(
                 Some(c) => Val::Match {
                     success: true,
                     value: c.get(0).map(|m| m.as_str().to_string()).unwrap_or_default(),
-                    groups: c
-                        .iter()
-                        .map(|g| g.map(|m| m.as_str().to_string()).unwrap_or_default())
-                        .collect(),
+                    groups: c.iter().map(|g| g.map(|m| m.as_str().to_string()).unwrap_or_default()).collect(),
                 },
-                None => Val::Match {
-                    success: false,
-                    value: String::new(),
-                    groups: vec![String::new()],
-                },
+                None => Val::Match { success: false, value: String::new(), groups: vec![String::new()] },
             }
         }
         ("runtime.interopservices.runtimeinformation", "processarchitecture")
-        | ("runtime.interopservices.runtimeinformation", "osarchitecture") => {
-            Val::Str(arch_name().into())
-        }
+        | ("runtime.interopservices.runtimeinformation", "osarchitecture") => Val::Str(arch_name().into()),
         ("runtime.interopservices.runtimeinformation", "runtimeidentifier") => Val::Str(rid()),
-        ("runtime.interopservices.runtimeinformation", "osdescription") => {
-            Val::Str(std::env::consts::OS.into())
+        ("runtime.interopservices.runtimeinformation", "osdescription") => Val::Str(std::env::consts::OS.into()),
+        ("runtime.interopservices.runtimeinformation", "isosplatform") => {
+            Val::Bool(os_platform_matches(arg(args, 0, &f)?.rsplit('.').next().unwrap_or("")))
         }
-        ("runtime.interopservices.runtimeinformation", "isosplatform") => Val::Bool(
-            os_platform_matches(arg(args, 0, &f)?.rsplit('.').next().unwrap_or("")),
-        ),
         ("operatingsystem", "iswindows") => Val::Bool(cfg!(windows)),
         ("operatingsystem", "islinux") => Val::Bool(cfg!(target_os = "linux")),
         ("operatingsystem", "ismacos") => Val::Bool(cfg!(target_os = "macos")),
@@ -873,11 +668,7 @@ pub fn call_static(
             let b = arg_num(args, 1, &f)?;
             match (a, b) {
                 (Num::I(x), Num::I(y)) => Val::Int(if m == "max" { x.max(y) } else { x.min(y) }),
-                _ => Val::Dbl(if m == "max" {
-                    a.f().max(b.f())
-                } else {
-                    a.f().min(b.f())
-                }),
+                _ => Val::Dbl(if m == "max" { a.f().max(b.f()) } else { a.f().min(b.f()) }),
             }
         }
         ("math", "abs") => match arg_num(args, 0, &f)? {
@@ -892,18 +683,12 @@ pub fn call_static(
         ("double", "parse") => Val::Dbl(arg_num(args, 0, &f)?.f()),
         ("convert", "toint32") | ("convert", "toint64") => Val::Int(arg_int(args, 0, &f)?),
         ("convert", "tostring") => Val::Str(arg(args, 0, &f)?.to_string()),
-        ("convert", "tochar") => Val::Char(
-            arg(args, 0, &f)?
-                .chars()
-                .next()
-                .ok_or_else(|| EvalError::invalid(format!("{f}: empty string")))?,
-        ),
+        ("convert", "tochar") => {
+            Val::Char(arg(args, 0, &f)?.chars().next().ok_or_else(|| EvalError::invalid(format!("{f}: empty string")))?)
+        }
         ("datetimeoffset", "fromunixtimeseconds") => Val::Date(arg_int(args, 0, &f)?),
         ("guid", "newguid") => {
-            let n = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
+            let n = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
             Val::Str(format!(
                 "{:08x}-{:04x}-4{:03x}-8{:03x}-{:012x}",
                 (n >> 64) as u32 ^ n as u32,
@@ -917,10 +702,7 @@ pub fn call_static(
         ("datetime", "today") => Val::Date(now_secs() / 86400 * 86400),
         ("stringcomparison", _) => Val::Str(method.to_string()),
         ("char", "isdigit") => Val::Bool(
-            arg(args, 0, &f)?
-                .chars()
-                .nth(opt_arg(args, 1).and_then(parse_int).unwrap_or(0) as usize)
-                .is_some_and(|c| c.is_ascii_digit()),
+            arg(args, 0, &f)?.chars().nth(opt_arg(args, 1).and_then(parse_int).unwrap_or(0) as usize).is_some_and(|c| c.is_ascii_digit()),
         ),
         // Windows SDK / reference assembly discovery: approximated as "not found". These feed SDK location
         // properties, not project references, so they don't affect graph shape in practice.
@@ -942,9 +724,7 @@ pub fn call_static(
 }
 
 fn regex(pattern: &str, f: &str) -> Result<regex::Regex> {
-    regex::Regex::new(pattern).map_err(|e| {
-        EvalError::unsupported(format!("{f}: regex not supported by native evaluator: {e}"))
-    })
+    regex::Regex::new(pattern).map_err(|e| EvalError::unsupported(format!("{f}: regex not supported by native evaluator: {e}")))
 }
 
 fn char_set(args: Option<&[String]>) -> Vec<char> {
@@ -970,24 +750,14 @@ fn char_index_to_byte(s: &str, ci: i64) -> Result<usize> {
     if count == ci {
         return Ok(s.len());
     }
-    Err(EvalError::invalid(format!(
-        "Index {ci} was out of range for \"{s}\""
-    )))
+    Err(EvalError::invalid(format!("Index {ci} was out of range for \"{s}\"")))
 }
 
-pub fn call_instance(
-    ctx: &CallCtx,
-    recv: Val,
-    method: &str,
-    args: Option<&[String]>,
-) -> Result<Val> {
+pub fn call_instance(ctx: &CallCtx, recv: Val, method: &str, args: Option<&[String]>) -> Result<Val> {
     let m = method.to_ascii_lowercase();
     let f = format!(".{method}");
-    let unsupported = |what: &str| {
-        Err(EvalError::unsupported(format!(
-            "Property function {what}{f} is not supported by the native graph evaluator"
-        )))
-    };
+    let unsupported =
+        |what: &str| Err(EvalError::unsupported(format!("Property function {what}{f} is not supported by the native graph evaluator")));
     let _ = ctx;
 
     match recv {
@@ -1004,22 +774,11 @@ pub fn call_instance(
             "build" => Ok(Val::Int(*v.get(2).unwrap_or(&-1))),
             "revision" => Ok(Val::Int(*v.get(3).unwrap_or(&-1))),
             "tostring" => {
-                let n = opt_arg(args, 0)
-                    .and_then(parse_int)
-                    .map(|n| n as usize)
-                    .unwrap_or(v.len());
+                let n = opt_arg(args, 0).and_then(parse_int).map(|n| n as usize).unwrap_or(v.len());
                 if n > v.len() {
-                    return Err(EvalError::invalid(
-                        "Version.ToString: field count too large",
-                    ));
+                    return Err(EvalError::invalid("Version.ToString: field count too large"));
                 }
-                Ok(Val::Str(
-                    v[..n]
-                        .iter()
-                        .map(|x| x.to_string())
-                        .collect::<Vec<_>>()
-                        .join("."),
-                ))
+                Ok(Val::Str(v[..n].iter().map(|x| x.to_string()).collect::<Vec<_>>().join(".")))
             }
             "compareto" => {
                 let other = parse_system_version(arg(args, 0, &f)?).unwrap_or_default();
@@ -1031,21 +790,14 @@ pub fn call_instance(
             }
             _ => unsupported("Version"),
         },
-        Val::Match {
-            success,
-            value,
-            groups,
-        } => match m.as_str() {
+        Val::Match { success, value, groups } => match m.as_str() {
             "groups" => Ok(Val::Arr(groups)),
             "success" => Ok(Val::Bool(success)),
             "value" | "tostring" => Ok(Val::Str(value)),
             _ => unsupported("Match"),
         },
         Val::Date(t) => match m.as_str() {
-            "tostring" => Ok(Val::Str(format_date(
-                t,
-                opt_arg(args, 0).unwrap_or("M/d/yyyy h:mm:ss tt"),
-            ))),
+            "tostring" => Ok(Val::Str(format_date(t, opt_arg(args, 0).unwrap_or("M/d/yyyy h:mm:ss tt")))),
             "year" => Ok(Val::Int(civil(t).0)),
             "month" => Ok(Val::Int(civil(t).1 as i64)),
             "day" => Ok(Val::Int(civil(t).2 as i64)),
@@ -1055,11 +807,7 @@ pub fn call_instance(
         },
         Val::Arr(a) => match m.as_str() {
             "length" => Ok(Val::Int(a.len() as i64)),
-            "getvalue" | "get_item" | "item" => Ok(Val::Str(
-                a.get(arg_int(args, 0, &f)? as usize)
-                    .cloned()
-                    .unwrap_or_default(),
-            )),
+            "getvalue" | "get_item" | "item" => Ok(Val::Str(a.get(arg_int(args, 0, &f)? as usize).cloned().unwrap_or_default())),
             "count" => Ok(Val::Int(a.len() as i64)),
             _ => unsupported("Array"),
         },
@@ -1100,11 +848,7 @@ fn string_method(s: String, m: &str, args: Option<&[String]>, f: &str) -> Result
         "contains" | "startswith" | "endswith" | "equals" => {
             let x = arg(args, 0, f)?;
             let ic = ignore_case_arg(args, 1);
-            let (a, b) = if ic {
-                (crate::ci::lower(&s), crate::ci::lower(x))
-            } else {
-                (s.clone(), x.to_string())
-            };
+            let (a, b) = if ic { (crate::ci::lower(&s), crate::ci::lower(x)) } else { (s.clone(), x.to_string()) };
             Val::Bool(match m {
                 "contains" => a.contains(&b),
                 "startswith" => a.starts_with(&b),
@@ -1120,16 +864,8 @@ fn string_method(s: String, m: &str, args: Option<&[String]>, f: &str) -> Result
         "indexof" | "lastindexof" => {
             let x = arg(args, 0, f)?;
             let ic = ignore_case_arg(args, n.saturating_sub(1)) && n >= 2;
-            let start = if n >= 2 && !ic {
-                opt_arg(args, 1).and_then(parse_int)
-            } else {
-                None
-            };
-            let (hay, needle) = if ic {
-                (crate::ci::lower(&s), crate::ci::lower(x))
-            } else {
-                (s.clone(), x.to_string())
-            };
+            let start = if n >= 2 && !ic { opt_arg(args, 1).and_then(parse_int) } else { None };
+            let (hay, needle) = if ic { (crate::ci::lower(&s), crate::ci::lower(x)) } else { (s.clone(), x.to_string()) };
             if m == "indexof" {
                 let from = match start {
                     Some(c) => char_index_to_byte(&hay, c)?,
@@ -1177,44 +913,24 @@ fn string_method(s: String, m: &str, args: Option<&[String]>, f: &str) -> Result
             Val::Str(s.replace(a, arg(args, 1, f)?))
         }
         "split" => {
-            let set: Vec<char> = if n == 0 {
-                vec![' ']
-            } else {
-                char_set(args.map(|a| &a[..1]))
-            };
-            let remove_empty = n >= 2
-                && arg(args, n - 1, f)?
-                    .to_ascii_lowercase()
-                    .contains("removeemptyentries");
-            Val::Arr(
-                s.split(|c: char| set.contains(&c))
-                    .filter(|p| !remove_empty || !p.is_empty())
-                    .map(|p| p.to_string())
-                    .collect(),
-            )
+            let set: Vec<char> = if n == 0 { vec![' '] } else { char_set(args.map(|a| &a[..1])) };
+            let remove_empty = n >= 2 && arg(args, n - 1, f)?.to_ascii_lowercase().contains("removeemptyentries");
+            Val::Arr(s.split(|c: char| set.contains(&c)).filter(|p| !remove_empty || !p.is_empty()).map(|p| p.to_string()).collect())
         }
         "padleft" | "padright" => {
             let w = arg_int(args, 0, f)? as usize;
-            let c = opt_arg(args, 1)
-                .and_then(|x| x.chars().next())
-                .unwrap_or(' ');
+            let c = opt_arg(args, 1).and_then(|x| x.chars().next()).unwrap_or(' ');
             let len = s.chars().count();
             let pad: String = std::iter::repeat_n(c, w.saturating_sub(len)).collect();
             Val::Str(if m == "padleft" { pad + &s } else { s + &pad })
         }
         "get_chars" | "chars" => {
             let i = arg_int(args, 0, f)?;
-            Val::Char(
-                s.chars()
-                    .nth(i as usize)
-                    .ok_or_else(|| EvalError::invalid("Index out of range"))?,
-            )
+            Val::Char(s.chars().nth(i as usize).ok_or_else(|| EvalError::invalid("Index out of range"))?)
         }
         // `Value` on a string: regex Group objects are represented as their string value.
         "normalize" | "value" => Val::Str(s),
-        "toint32" | "toint64" => {
-            Val::Int(parse_int(&s).ok_or_else(|| EvalError::invalid("Not an integer"))?)
-        }
+        "toint32" | "toint64" => Val::Int(parse_int(&s).ok_or_else(|| EvalError::invalid("Not an integer"))?),
         _ => return Err(EvalError::unsupported(format!("String{f}"))),
     })
 }
@@ -1227,10 +943,7 @@ mod tests {
     fn stable_hash_matches_msbuild() {
         // hash1 = hash2 = (5381 << 16) + 5381 for the empty string.
         let seed: i32 = (5381 << 16) + 5381;
-        assert_eq!(
-            stable_string_hash(""),
-            seed.wrapping_add(seed.wrapping_mul(1566083941))
-        );
+        assert_eq!(stable_string_hash(""), seed.wrapping_add(seed.wrapping_mul(1566083941)));
     }
 
     #[test]

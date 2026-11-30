@@ -30,10 +30,7 @@ pub struct FileCtx {
 impl FileCtx {
     pub fn new(path: &str) -> Self {
         let dir = paths::directory_name(path).unwrap_or("");
-        FileCtx {
-            path: path.into(),
-            dir: dir.into(),
-        }
+        FileCtx { path: path.into(), dir: dir.into() }
     }
 }
 
@@ -130,18 +127,11 @@ pub struct ItemValue<'i> {
 
 impl<'a> Expander<'a> {
     pub fn with_item(&self, item_type: &'a str, item: &'a Item) -> Expander<'a> {
-        Expander {
-            item: Some((item_type, item)),
-            ..*self
-        }
+        Expander { item: Some((item_type, item)), ..*self }
     }
 
     fn fn_env(&self) -> functions::CallCtx<'_> {
-        functions::CallCtx {
-            env: self.env,
-            project_dir: self.project_dir,
-            this_file_dir: &self.file.dir,
-        }
+        functions::CallCtx { env: self.env, project_dir: self.project_dir, this_file_dir: &self.file.dir }
     }
 
     /// Full expansion as done for property values / metadata values / conditions: metadata, properties, items.
@@ -214,11 +204,8 @@ impl<'a> Expander<'a> {
         let mut i = first;
         while i < b.len() {
             if b[i] == b'$' && i + 1 < b.len() && b[i + 1] == b'(' {
-                let close = find_close_paren(b, i + 1).ok_or_else(|| {
-                    EvalError::invalid(format!(
-                        "The expression \"{s}\" cannot be evaluated: unbalanced parentheses."
-                    ))
-                })?;
+                let close = find_close_paren(b, i + 1)
+                    .ok_or_else(|| EvalError::invalid(format!("The expression \"{s}\" cannot be evaluated: unbalanced parentheses.")))?;
                 let body = &s[i + 2..close];
                 self.eval_property_body(body, &mut out)?;
                 i = close + 1;
@@ -270,14 +257,10 @@ impl<'a> Expander<'a> {
         }
 
         if b[0] == b'[' {
-            let close = body_trimmed
-                .find(']')
-                .ok_or_else(|| EvalError::invalid(format!("Invalid static function \"{body}\"")))?;
+            let close = body_trimmed.find(']').ok_or_else(|| EvalError::invalid(format!("Invalid static function \"{body}\"")))?;
             let type_name = body_trimmed[1..close].trim();
             let rest = body_trimmed[close + 1..].trim_start();
-            let rest = rest
-                .strip_prefix("::")
-                .ok_or_else(|| EvalError::invalid(format!("Invalid static function \"{body}\"")))?;
+            let rest = rest.strip_prefix("::").ok_or_else(|| EvalError::invalid(format!("Invalid static function \"{body}\"")))?;
             let (name, args, rest) = self.parse_member(rest, body)?;
             let mut val = functions::call_static(&self.fn_env(), type_name, name, args.as_deref())?;
             val = self.apply_chain(val, rest, body)?;
@@ -291,9 +274,7 @@ impl<'a> Expander<'a> {
         }
 
         if !is_name_start(b[0]) {
-            return Err(EvalError::invalid(format!(
-                "Invalid property expression \"$({body})\""
-            )));
+            return Err(EvalError::invalid(format!("Invalid property expression \"$({body})\"")));
         }
         let mut n = 1;
         while n < b.len() && is_name_char(b[n]) {
@@ -306,9 +287,7 @@ impl<'a> Expander<'a> {
             return Ok(());
         }
         if !rest.starts_with('.') {
-            return Err(EvalError::invalid(format!(
-                "Invalid property expression \"$({body})\""
-            )));
+            return Err(EvalError::invalid(format!("Invalid property expression \"$({body})\"")));
         }
         let receiver = Val::Str(unescape(&self.lookup_prop(name)).into_owned());
         let val = self.apply_chain(receiver, rest, body)?;
@@ -317,11 +296,7 @@ impl<'a> Expander<'a> {
     }
 
     /// Parses `Name` or `Name(args)` at the start of `s`. Returns (name, args, rest).
-    fn parse_member<'s>(
-        &self,
-        s: &'s str,
-        whole: &str,
-    ) -> Result<(&'s str, Option<Vec<String>>, &'s str)> {
+    fn parse_member<'s>(&self, s: &'s str, whole: &str) -> Result<(&'s str, Option<Vec<String>>, &'s str)> {
         let s = s.trim_start();
         let b = s.as_bytes();
         let mut n = 0;
@@ -329,17 +304,13 @@ impl<'a> Expander<'a> {
             n += 1;
         }
         if n == 0 {
-            return Err(EvalError::invalid(format!(
-                "Invalid function expression \"{whole}\""
-            )));
+            return Err(EvalError::invalid(format!("Invalid function expression \"{whole}\"")));
         }
         let name = &s[..n];
         let after = s[n..].trim_start();
         if after.starts_with('(') {
             let off = s.len() - after.len();
-            let close = find_close_paren(b, off).ok_or_else(|| {
-                EvalError::invalid(format!("Invalid function expression \"{whole}\""))
-            })?;
+            let close = find_close_paren(b, off).ok_or_else(|| EvalError::invalid(format!("Invalid function expression \"{whole}\"")))?;
             let inner = &s[off + 1..close];
             let args = self.parse_args(inner)?;
             Ok((name, Some(args), &s[close + 1..]))
@@ -378,33 +349,22 @@ impl<'a> Expander<'a> {
                 val = functions::call_instance(&self.fn_env(), val, name, args.as_deref())?;
                 rest = r2;
             } else if let Some(r) = rest.strip_prefix('[') {
-                let close = r
-                    .find(']')
-                    .ok_or_else(|| EvalError::invalid(format!("Invalid indexer in \"{whole}\"")))?;
+                let close = r.find(']').ok_or_else(|| EvalError::invalid(format!("Invalid indexer in \"{whole}\"")))?;
                 let idx_str = unescape(&self.expand_props(r[..close].trim())?).into_owned();
-                let idx: usize = idx_str.trim().parse().map_err(|_| {
-                    EvalError::invalid(format!("Invalid index \"{idx_str}\" in \"{whole}\""))
-                })?;
+                let idx: usize =
+                    idx_str.trim().parse().map_err(|_| EvalError::invalid(format!("Invalid index \"{idx_str}\" in \"{whole}\"")))?;
                 val = match val {
-                    Val::Arr(a) => Val::Str(a.get(idx).cloned().ok_or_else(|| {
-                        EvalError::invalid(format!("Index out of range in \"{whole}\""))
-                    })?),
+                    Val::Arr(a) => {
+                        Val::Str(a.get(idx).cloned().ok_or_else(|| EvalError::invalid(format!("Index out of range in \"{whole}\"")))?)
+                    }
                     Val::Str(s) | Val::Raw(s) => {
-                        Val::Char(s.chars().nth(idx).ok_or_else(|| {
-                            EvalError::invalid(format!("Index out of range in \"{whole}\""))
-                        })?)
+                        Val::Char(s.chars().nth(idx).ok_or_else(|| EvalError::invalid(format!("Index out of range in \"{whole}\"")))?)
                     }
-                    _ => {
-                        return Err(EvalError::unsupported(format!(
-                            "Indexer on this value type is not supported: \"{whole}\""
-                        )))
-                    }
+                    _ => return Err(EvalError::unsupported(format!("Indexer on this value type is not supported: \"{whole}\""))),
                 };
                 rest = &r[close + 1..];
             } else {
-                return Err(EvalError::invalid(format!(
-                    "Invalid function expression \"{whole}\""
-                )));
+                return Err(EvalError::invalid(format!("Invalid function expression \"{whole}\"")));
             }
         }
     }
@@ -440,33 +400,22 @@ impl<'a> Expander<'a> {
     }
 
     /// Evaluates the body of `@(...)`: `Type(->transform)*(, 'separator')?`.
-    pub fn eval_item_expression(
-        &self,
-        body: &str,
-    ) -> Result<(Vec<ItemValue<'static>>, Option<String>)> {
-        let items_src = self
-            .items
-            .ok_or_else(|| EvalError::unsupported("Item expression in a context without items"))?;
+    pub fn eval_item_expression(&self, body: &str) -> Result<(Vec<ItemValue<'static>>, Option<String>)> {
+        let items_src = self.items.ok_or_else(|| EvalError::unsupported("Item expression in a context without items"))?;
         let body = body.trim();
         let b = body.as_bytes();
         let mut n = 0;
-        while n < b.len() && is_name_char(b[n]) {
+        // Item type names may contain '-', but "->" starts a transform.
+        while n < b.len() && is_name_char(b[n]) && !(b[n] == b'-' && b.get(n + 1) == Some(&b'>')) {
             n += 1;
         }
         if n == 0 {
-            return Err(EvalError::invalid(format!(
-                "Invalid item expression \"@({body})\""
-            )));
+            return Err(EvalError::invalid(format!("Invalid item expression \"@({body})\"")));
         }
         let item_type = &body[..n];
         let items = items_src.items_of(item_type)?;
-        let mut values: Vec<ItemValue<'static>> = items
-            .iter()
-            .map(|it| ItemValue {
-                value: it.include.clone(),
-                source: Some(Cow::Owned(it.clone())),
-            })
-            .collect();
+        let mut values: Vec<ItemValue<'static>> =
+            items.iter().map(|it| ItemValue { value: it.include.clone(), source: Some(Cow::Owned(it.clone())) }).collect();
 
         let mut rest = body[n..].trim_start();
         let mut separator = None;
@@ -475,52 +424,33 @@ impl<'a> Expander<'a> {
                 let r = r.trim_start();
                 if r.starts_with(['\'', '"', '`']) {
                     let q = r.as_bytes()[0] as char;
-                    let end = r[1..].find(q).ok_or_else(|| {
-                        EvalError::invalid(format!("Invalid transform in \"@({body})\""))
-                    })? + 1;
+                    let end = r[1..].find(q).ok_or_else(|| EvalError::invalid(format!("Invalid transform in \"@({body})\"")))? + 1;
                     let transform = &r[1..end];
                     values = self.apply_string_transform(item_type, values, transform)?;
                     rest = r[end + 1..].trim_start();
                 } else {
                     let (name, args, r2) = self.parse_member(r, body)?;
-                    values = self.apply_item_function(
-                        item_type,
-                        values,
-                        name,
-                        args.unwrap_or_default(),
-                    )?;
+                    values = self.apply_item_function(item_type, values, name, args.unwrap_or_default())?;
                     rest = r2.trim_start();
                 }
             } else if let Some(r) = rest.strip_prefix(',') {
                 let r = r.trim();
-                let sep = strip_quotes(r).ok_or_else(|| {
-                    EvalError::invalid(format!("Invalid separator in \"@({body})\""))
-                })?;
+                let sep = strip_quotes(r).ok_or_else(|| EvalError::invalid(format!("Invalid separator in \"@({body})\"")))?;
                 separator = Some(self.expand_props(sep)?.into_owned());
                 rest = "";
             } else {
-                return Err(EvalError::invalid(format!(
-                    "Invalid item expression \"@({body})\""
-                )));
+                return Err(EvalError::invalid(format!("Invalid item expression \"@({body})\"")));
             }
         }
         Ok((values, separator))
     }
 
-    fn apply_string_transform(
-        &self,
-        item_type: &str,
-        values: Vec<ItemValue<'static>>,
-        transform: &str,
-    ) -> Result<Vec<ItemValue<'static>>> {
+    fn apply_string_transform(&self, item_type: &str, values: Vec<ItemValue<'static>>, transform: &str) -> Result<Vec<ItemValue<'static>>> {
         let mut out = Vec::with_capacity(values.len());
         for v in values {
             let new_value = match &v.source {
                 Some(src) => {
-                    let e = Expander {
-                        item: Some((item_type, src.as_ref())),
-                        ..*self
-                    };
+                    let e = Expander { item: Some((item_type, src.as_ref())), ..*self };
                     let s = e.expand_metadata(transform)?;
                     e.expand_props(&s)?.into_owned()
                 }
@@ -528,10 +458,7 @@ impl<'a> Expander<'a> {
             };
             // Empty transform results are dropped by MSBuild.
             if !new_value.is_empty() {
-                out.push(ItemValue {
-                    value: new_value,
-                    source: v.source,
-                });
+                out.push(ItemValue { value: new_value, source: v.source });
             }
         }
         Ok(out)
@@ -546,64 +473,32 @@ impl<'a> Expander<'a> {
     ) -> Result<Vec<ItemValue<'static>>> {
         let lname = name.to_ascii_lowercase();
         let md = |v: &ItemValue, m: &str| -> String {
-            v.source
-                .as_ref()
-                .and_then(|s| s.get_metadata(m))
-                .map(|x| unescape(&x).into_owned())
-                .unwrap_or_default()
+            v.source.as_ref().and_then(|s| s.get_metadata(m)).map(|x| unescape(&x).into_owned()).unwrap_or_default()
         };
-        let single = |s: String| {
-            vec![ItemValue {
-                value: s,
-                source: None,
-            }]
-        };
+        let single = |s: String| vec![ItemValue { value: s, source: None }];
         Ok(match lname.as_str() {
             "count" => single(values.len().to_string()),
             "distinct" | "distinctwithcase" => {
                 let ci = lname == "distinct";
                 let mut seen = std::collections::HashSet::new();
-                values
-                    .into_iter()
-                    .filter(|v| {
-                        seen.insert(if ci {
-                            crate::ci::lower(&v.value)
-                        } else {
-                            v.value.clone()
-                        })
-                    })
-                    .collect()
+                values.into_iter().filter(|v| seen.insert(if ci { crate::ci::lower(&v.value) } else { v.value.clone() })).collect()
             }
             "reverse" => values.into_iter().rev().collect(),
-            "clearmetadata" => values
-                .into_iter()
-                .map(|v| ItemValue {
-                    source: v.source.map(|s| Cow::Owned(s.cleared())),
-                    ..v
-                })
-                .collect(),
+            "clearmetadata" => values.into_iter().map(|v| ItemValue { source: v.source.map(|s| Cow::Owned(s.cleared())), ..v }).collect(),
             "hasmetadata" => {
                 let m = args.first().cloned().unwrap_or_default();
-                values
-                    .into_iter()
-                    .filter(|v| !md(v, &m).is_empty())
-                    .collect()
+                values.into_iter().filter(|v| !md(v, &m).is_empty()).collect()
             }
             "withmetadatavalue" | "withoutmetadatavalue" => {
                 let m = args.first().cloned().unwrap_or_default();
                 let val = args.get(1).cloned().unwrap_or_default();
                 let with = lname == "withmetadatavalue";
-                values
-                    .into_iter()
-                    .filter(|v| crate::ci::eq_ignore_case(&md(v, &m), &val) == with)
-                    .collect()
+                values.into_iter().filter(|v| crate::ci::eq_ignore_case(&md(v, &m), &val) == with).collect()
             }
             "anyhavemetadatavalue" => {
                 let m = args.first().cloned().unwrap_or_default();
                 let val = args.get(1).cloned().unwrap_or_default();
-                let any = values
-                    .iter()
-                    .any(|v| crate::ci::eq_ignore_case(&md(v, &m), &val));
+                let any = values.iter().any(|v| crate::ci::eq_ignore_case(&md(v, &m), &val));
                 single(if any { "true".into() } else { "false".into() })
             }
             "metadata" => {
@@ -611,19 +506,11 @@ impl<'a> Expander<'a> {
                 values
                     .into_iter()
                     .filter_map(|v| {
-                        let s = v
-                            .source
-                            .as_ref()
-                            .and_then(|s| s.get_metadata(&m))
-                            .map(|x| x.into_owned())
-                            .unwrap_or_default();
+                        let s = v.source.as_ref().and_then(|s| s.get_metadata(&m)).map(|x| x.into_owned()).unwrap_or_default();
                         if s.is_empty() {
                             None
                         } else {
-                            Some(ItemValue {
-                                value: s,
-                                source: v.source,
-                            })
+                            Some(ItemValue { value: s, source: v.source })
                         }
                     })
                     .collect()
@@ -633,12 +520,34 @@ impl<'a> Expander<'a> {
                 .map(|v| {
                     let full = paths::full_path(self.project_dir, &unescape(&v.value));
                     let d = paths::directory_name(&full).unwrap_or("").to_string();
-                    ItemValue {
-                        value: escape(&d).into_owned(),
-                        source: v.source,
-                    }
+                    ItemValue { value: escape(&d).into_owned(), source: v.source }
                 })
                 .collect(),
+            "getpathsofalldirectoriesabove" => {
+                // Each item's directory and all of its ancestors, de-duplicated; results carry no metadata.
+                let mut seen = std::collections::HashSet::new();
+                let mut out = Vec::new();
+                for v in values {
+                    let full = paths::full_path(self.project_dir, &paths::fix_separators(&unescape(&v.value)));
+                    let mut dir = paths::directory_name(&full).map(|d| d.to_string());
+                    while let Some(d) = dir {
+                        if !seen.insert(paths::path_key(&d)) {
+                            break;
+                        }
+                        out.push(ItemValue { value: escape(&d).into_owned(), source: None });
+                        let trimmed = d.trim_end_matches(paths::is_sep);
+                        dir = paths::directory_name(trimmed).filter(|p| p.len() < d.len()).map(|p| p.to_string());
+                    }
+                }
+                out
+            }
+            "combine" => {
+                let rel = args.first().cloned().unwrap_or_default();
+                values
+                    .into_iter()
+                    .map(|v| ItemValue { value: escape(&paths::combine(&unescape(&v.value), &rel)).into_owned(), source: v.source })
+                    .collect()
+            }
             "exists" => values
                 .into_iter()
                 .filter(|v| {
@@ -650,24 +559,11 @@ impl<'a> Expander<'a> {
                 // Intrinsic item functions fall back to string instance methods on each item's identity.
                 let mut out = Vec::with_capacity(values.len());
                 for v in values {
-                    let r = functions::call_instance(
-                        &self.fn_env(),
-                        Val::Str(unescape(&v.value).into_owned()),
-                        name,
-                        Some(&args),
-                    )
-                    .map_err(|e| {
-                        EvalError::unsupported(format!(
-                            "Item function \"{name}\" on @({item_type}): {}",
-                            e.message
-                        ))
-                    })?;
+                    let r = functions::call_instance(&self.fn_env(), Val::Str(unescape(&v.value).into_owned()), name, Some(&args))
+                        .map_err(|e| EvalError::unsupported(format!("Item function \"{name}\" on @({item_type}): {}", e.message)))?;
                     let s = r.to_escaped_string();
                     if !s.is_empty() {
-                        out.push(ItemValue {
-                            value: s,
-                            source: v.source,
-                        });
+                        out.push(ItemValue { value: s, source: v.source });
                     }
                 }
                 out

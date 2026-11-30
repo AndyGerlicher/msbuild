@@ -97,17 +97,12 @@ fn tokenize(cond: &str) -> Result<Vec<Tok>> {
                 i += 1
             }
             b'\'' | b'"' | b'`' => {
-                let end = cond[i + 1..]
-                    .find(c as char)
-                    .ok_or_else(|| err("unterminated string"))?
-                    + i
-                    + 1;
+                let end = cond[i + 1..].find(c as char).ok_or_else(|| err("unterminated string"))? + i + 1;
                 toks.push(Tok::Str(cond[i + 1..end].to_string()));
                 i = end + 1;
             }
             b'$' | b'@' | b'%' if b.get(i + 1) == Some(&b'(') => {
-                let close =
-                    find_close_paren(b, i + 1).ok_or_else(|| err("unbalanced parentheses"))?;
+                let close = find_close_paren(b, i + 1).ok_or_else(|| err("unbalanced parentheses"))?;
                 toks.push(Tok::Expr(cond[i..=close].to_string()));
                 i = close + 1;
             }
@@ -121,12 +116,7 @@ fn tokenize(cond: &str) -> Result<Vec<Tok>> {
             }
             _ if c.is_ascii_alphabetic() || c == b'_' => {
                 let start = i;
-                while i < b.len()
-                    && (b[i].is_ascii_alphanumeric()
-                        || b[i] == b'_'
-                        || b[i] == b'.'
-                        || b[i] == b'-')
-                {
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'.' || b[i] == b'-') {
                     i += 1;
                 }
                 let word = &cond[start..i];
@@ -205,10 +195,7 @@ impl<'t> Parser<'t> {
     }
 
     fn factor(&mut self) -> Result<Node> {
-        let tok = self
-            .peek()
-            .cloned()
-            .ok_or_else(|| self.err("unexpected end"))?;
+        let tok = self.peek().cloned().ok_or_else(|| self.err("unexpected end"))?;
         self.pos += 1;
         match tok {
             Tok::LParen => {
@@ -246,11 +233,7 @@ impl<'t> Parser<'t> {
 
 fn parse(cond: &str) -> Result<Node> {
     let toks = tokenize(cond)?;
-    let mut p = Parser {
-        toks: &toks,
-        pos: 0,
-        cond,
-    };
+    let mut p = Parser { toks: &toks, pos: 0, cond };
     let node = p.expr()?;
     if p.pos != toks.len() {
         return Err(p.err("unexpected trailing tokens"));
@@ -264,11 +247,7 @@ fn to_number(s: &str) -> Option<f64> {
     if t.len() > 2 && (t.starts_with("0x") || t.starts_with("0X")) {
         return i64::from_str_radix(&t[2..], 16).ok().map(|v| v as f64);
     }
-    if t.is_empty()
-        || !t
-            .bytes()
-            .all(|c| c.is_ascii_digit() || c == b'.' || c == b'-' || c == b'+')
-    {
+    if t.is_empty() || !t.bytes().all(|c| c.is_ascii_digit() || c == b'.' || c == b'-' || c == b'+') {
         return None;
     }
     t.parse::<f64>().ok()
@@ -321,9 +300,7 @@ impl ConditionEvaluator<'_, '_> {
             Node::Leaf(s) => {
                 let v = self.expand(s)?;
                 to_bool(&v).ok_or_else(|| {
-                    EvalError::invalid(format!(
-                        "Specified condition \"{cond}\" evaluates to \"{v}\" instead of a boolean."
-                    ))
+                    EvalError::invalid(format!("Specified condition \"{cond}\" evaluates to \"{v}\" instead of a boolean."))
                 })?
             }
         })
@@ -333,21 +310,13 @@ impl ConditionEvaluator<'_, '_> {
         match n {
             Node::Leaf(s) => self.expand(s),
             // A boolean sub-expression used as an operand (rare).
-            other => Ok(if self.eval_bool(other, "")? {
-                "true".into()
-            } else {
-                "false".into()
-            }),
+            other => Ok(if self.eval_bool(other, "")? { "true".into() } else { "false".into() }),
         }
     }
 
     fn eval_func(&self, name: &str, args: &[Node], cond: &str) -> Result<bool> {
         let arg = |i: usize| -> Result<String> {
-            args.get(i).map(|a| self.eval_str(a)).unwrap_or_else(|| {
-                Err(EvalError::invalid(format!(
-                    "Missing argument in \"{cond}\""
-                )))
-            })
+            args.get(i).map(|a| self.eval_str(a)).unwrap_or_else(|| Err(EvalError::invalid(format!("Missing argument in \"{cond}\""))))
         };
         match name.to_ascii_lowercase().as_str() {
             "exists" => {
@@ -360,9 +329,7 @@ impl ConditionEvaluator<'_, '_> {
                 Ok(paths::file_exists(&full) || paths::dir_exists(&full))
             }
             "hastrailingslash" => Ok(arg(0)?.ends_with(['/', '\\'])),
-            _ => Err(EvalError::invalid(format!(
-                "Unknown condition function \"{name}\" in \"{cond}\""
-            ))),
+            _ => Err(EvalError::invalid(format!("Unknown condition function \"{name}\" in \"{cond}\""))),
         }
     }
 }
@@ -423,20 +390,8 @@ mod tests {
         let p = P(m);
         let f = FileCtx::new("c:\\x\\p.proj");
         let env = FnEnv::default();
-        let e = Expander {
-            props: &p,
-            file: &f,
-            project_dir: "c:\\x",
-            items: None,
-            item: None,
-            env: &env,
-        };
-        ConditionEvaluator {
-            expander: &e,
-            directory: "c:\\x",
-        }
-        .evaluate(cond)
-        .unwrap()
+        let e = Expander { props: &p, file: &f, project_dir: "c:\\x", items: None, item: None, env: &env };
+        ConditionEvaluator { expander: &e, directory: "c:\\x" }.evaluate(cond).unwrap()
     }
 
     #[test]

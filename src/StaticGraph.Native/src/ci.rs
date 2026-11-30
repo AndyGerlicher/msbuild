@@ -103,9 +103,7 @@ pub fn eq_ignore_case(a: &str, b: &str) -> bool {
     if a.is_ascii() && b.is_ascii() {
         return false;
     }
-    a.chars()
-        .flat_map(|c| c.to_lowercase())
-        .eq(b.chars().flat_map(|c| c.to_lowercase()))
+    a.chars().flat_map(|c| c.to_lowercase()).eq(b.chars().flat_map(|c| c.to_lowercase()))
 }
 
 pub fn lower(s: &str) -> String {

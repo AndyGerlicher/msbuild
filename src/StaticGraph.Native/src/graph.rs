@@ -62,6 +62,8 @@ pub struct GraphOptions {
     pub extra_properties: Vec<String>,
     pub extra_item_types: Vec<String>,
     pub parallelism: usize,
+    /// Keep each node's full evaluation state for later queries (see `session`).
+    pub retain_evaluations: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -78,10 +80,7 @@ pub struct Config {
 
 impl Config {
     fn key(&self) -> ConfigKey {
-        ConfigKey {
-            path_key: paths::path_key(&self.path),
-            props: self.props.clone(),
-        }
+        ConfigKey { path_key: paths::path_key(&self.path), props: self.props.clone() }
     }
 }
 
@@ -125,17 +124,11 @@ pub struct ProjectGraph {
 // ------------------------------------------------------------------------------------------------ helpers
 
 fn valid_boolean_true(s: &str) -> bool {
-    matches!(
-        s.trim().to_ascii_lowercase().as_str(),
-        "true" | "on" | "yes" | "!false" | "!off" | "!no"
-    )
+    matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "on" | "yes" | "!false" | "!off" | "!no")
 }
 
 fn valid_boolean_false(s: &str) -> bool {
-    matches!(
-        s.trim().to_ascii_lowercase().as_str(),
-        "false" | "off" | "no" | "!true" | "!on" | "!yes"
-    )
+    matches!(s.trim().to_ascii_lowercase().as_str(), "false" | "off" | "no" | "!true" | "!on" | "!yes")
 }
 
 /// `ConversionUtilities.ConvertStringToBool(s, nullOrWhitespaceIsFalse: true)`.
@@ -148,19 +141,13 @@ fn msbuild_string_is_true(s: &str) -> Result<bool> {
     } else if valid_boolean_false(s) {
         Ok(false)
     } else {
-        Err(EvalError::invalid(format!(
-            "The string \"{s}\" cannot be converted to a boolean (true/false) value."
-        )))
+        Err(EvalError::invalid(format!("The string \"{s}\" cannot be converted to a boolean (true/false) value.")))
     }
 }
 
 /// `ExpressionShredder.SplitSemiColonSeparatedList`.
 fn split_semicolon(s: &str) -> Vec<String> {
-    s.split(';')
-        .map(|x| x.trim())
-        .filter(|x| !x.is_empty())
-        .map(|x| x.to_string())
-        .collect()
+    s.split(';').map(|x| x.trim()).filter(|x| !x.is_empty()).map(|x| x.to_string()).collect()
 }
 
 /// `PropertyParser.GetTableWithEscaping` over a `;`-split (RemoveEmptyEntries) string.
@@ -174,22 +161,13 @@ fn split_property_pairs(syntax: &str, s: &str) -> Result<Vec<(String, String)>> 
             Some(eq) => {
                 let name = entry[..eq].trim();
                 if name.is_empty() {
-                    return Err(EvalError::invalid(format!(
-                        "MSB4177: Invalid property. \"{syntax}\" {s}"
-                    )));
+                    return Err(EvalError::invalid(format!("MSB4177: Invalid property. \"{syntax}\" {s}")));
                 }
-                list.push((
-                    name.to_string(),
-                    vec![escape(entry[eq + 1..].trim()).into_owned()],
-                ));
+                list.push((name.to_string(), vec![escape(entry[eq + 1..].trim()).into_owned()]));
             }
             None => match list.last_mut() {
                 Some(last) => last.1.push(escape(entry.trim()).into_owned()),
-                None => {
-                    return Err(EvalError::invalid(format!(
-                        "MSB4177: Invalid property. \"{syntax}\" {s}"
-                    )))
-                }
+                None => return Err(EvalError::invalid(format!("MSB4177: Invalid property. \"{syntax}\" {s}"))),
             },
         }
     }
@@ -206,10 +184,7 @@ fn split_property_pairs(syntax: &str, s: &str) -> Result<Vec<(String, String)>> 
 }
 
 fn split_names(s: &str) -> Vec<String> {
-    s.split(';')
-        .filter(|x| !x.is_empty())
-        .map(|x| x.to_string())
-        .collect()
+    s.split(';').filter(|x| !x.is_empty()).map(|x| x.to_string()).collect()
 }
 
 struct Parts {
@@ -243,11 +218,7 @@ pub fn get_nearest_platform(
         Some(t)
     }
     fn lookup<'a>(t: &'a Option<Vec<(String, String)>>, k: &str) -> Option<&'a str> {
-        t.as_ref()?
-            .iter()
-            .rev()
-            .find(|(a, _)| eq_ignore_case(a, k))
-            .map(|(_, v)| v.as_str())
+        t.as_ref()?.iter().rev().find(|(a, _)| eq_ignore_case(a, k)).map(|(_, v)| v.as_str())
     }
 
     let current_table = table(current_lookup);
@@ -255,18 +226,13 @@ pub fn get_nearest_platform(
         return String::new();
     }
     let ref_table = table(referenced_lookup);
-    let platforms: Vec<&str> = referenced_platforms
-        .split(';')
-        .filter(|s| !s.is_empty())
-        .collect();
+    let platforms: Vec<&str> = referenced_platforms.split(';').filter(|s| !s.is_empty()).collect();
     let contains = |p: &str| platforms.iter().any(|x| eq_ignore_case(x, p));
 
     let mut result = String::new();
     if !override_value.is_empty() {
         result = override_value.to_string();
-    } else if !referenced_platform.is_empty()
-        && eq_ignore_case(referenced_platform, current_platform)
-    {
+    } else if !referenced_platform.is_empty() && eq_ignore_case(referenced_platform, current_platform) {
     } else if contains(current_platform) {
         result = current_platform.to_string();
     } else if let Some(v) = lookup(&ref_table, current_platform).filter(|v| contains(v)) {
@@ -290,19 +256,11 @@ struct SolutionConfiguration {
 
 impl SolutionConfiguration {
     fn parse(xml: &str) -> Result<SolutionConfiguration> {
-        let doc = roxmltree::Document::parse(xml)
-            .map_err(|e| EvalError::invalid(format!("Invalid solution configuration: {e}")))?;
+        let doc = roxmltree::Document::parse(xml).map_err(|e| EvalError::invalid(format!("Invalid solution configuration: {e}")))?;
         let mut by_guid = HashMap::new();
         let mut by_path = HashMap::new();
-        for n in doc
-            .descendants()
-            .filter(|n| n.has_tag_name("ProjectConfiguration"))
-        {
-            let text: String = n
-                .children()
-                .filter(|c| c.is_text())
-                .map(|c| c.text().unwrap_or(""))
-                .collect();
+        for n in doc.descendants().filter(|n| n.has_tag_name("ProjectConfiguration")) {
+            let text: String = n.children().filter(|c| c.is_text()).map(|c| c.text().unwrap_or("")).collect();
             if let Some(g) = n.attribute("Project") {
                 by_guid.insert(lower(g), text.clone());
             }
@@ -319,6 +277,7 @@ impl SolutionConfiguration {
 struct Builder<'a> {
     shared: &'a Shared,
     mode: GraphMode,
+    retain: bool,
     extract_props: Vec<String>,
     extract_items: Vec<String>,
     parsed: Mutex<HashMap<ConfigKey, Arc<ParsedProject>>>,
@@ -329,24 +288,18 @@ struct Builder<'a> {
 
 impl<'a> Builder<'a> {
     fn eval(&self, path: &str, props: &GlobalProps) -> Result<Arc<EvaluatedProject>> {
-        let spec = ExtractSpec {
-            properties: &self.extract_props,
-            item_types: &self.extract_items,
-        };
+        self.eval_with(path, props, self.retain)
+    }
+
+    fn eval_with(&self, path: &str, props: &GlobalProps, retain: bool) -> Result<Arc<EvaluatedProject>> {
+        let spec = ExtractSpec { properties: &self.extract_props, item_types: &self.extract_items, retain };
         evaluate(self.shared, path, props, &spec).map(Arc::new)
     }
 
     /// Evaluation with no global properties (platform negotiation, Full-mode TargetFramework discovery), cached.
     fn eval_no_globals(&self, path: &str) -> Result<Arc<EvaluatedProject>> {
-        let cell = self
-            .no_globals_cache
-            .lock()
-            .unwrap()
-            .entry(paths::path_key(path))
-            .or_default()
-            .clone();
-        cell.get_or_init(|| self.eval(path, &GlobalProps::new()))
-            .clone()
+        let cell = self.no_globals_cache.lock().unwrap().entry(paths::path_key(path)).or_default().clone();
+        cell.get_or_init(|| self.eval_with(path, &GlobalProps::new(), false)).clone()
     }
 
     fn fail(&self, e: EvalError) {
@@ -381,28 +334,17 @@ impl<'a> Builder<'a> {
         let project_type = project_type(&eval);
         let references = self.get_references(&eval, project_type)?;
         for r in &references {
-            if r.config.path.to_ascii_lowercase().ends_with(".sln")
-                || r.config.path.to_ascii_lowercase().ends_with(".slnx")
-            {
+            if r.config.path.to_ascii_lowercase().ends_with(".sln") || r.config.path.to_ascii_lowercase().ends_with(".slnx") {
                 return Err(EvalError::new(
                     ErrorKind::InvalidProject,
                     format!("MSB4263: Project \"{}\" has a reference to solution file \"{}\". Referencing solutions is not supported in static graph.", eval.path, r.config.path),
                 ));
             }
         }
-        Ok(ParsedProject {
-            config: cfg,
-            eval,
-            project_type,
-            references,
-        })
+        Ok(ParsedProject { config: cfg, eval, project_type, references })
     }
 
-    fn get_references(
-        &self,
-        requester: &EvaluatedProject,
-        ptype: ProjectType,
-    ) -> Result<Vec<ReferenceInfo>> {
+    fn get_references(&self, requester: &EvaluatedProject, ptype: ProjectType) -> Result<Vec<ReferenceInfo>> {
         let inner_prop_name = requester.prop("InnerBuildProperty").to_string();
 
         // (items, apply ProjectReference modifier, inner build property to undefine)
@@ -413,42 +355,21 @@ impl<'a> Builder<'a> {
                 synthesized = split_semicolon(values)
                     .into_iter()
                     .map(|v| {
-                        let mut it = Item::new(
-                            escape(&requester.path).into_owned(),
-                            requester.path.as_str().into(),
-                            "".into(),
-                            None,
-                        );
-                        it.set_metadata(
-                            "Properties",
-                            escape(&format!("{inner_prop_name}={v}")).into_owned(),
-                        );
+                        let mut it = Item::new(escape(&requester.path).into_owned(), requester.path.as_str().into(), "".into(), None);
+                        it.set_metadata("Properties", escape(&format!("{inner_prop_name}={v}")).into_owned());
                         it
                     })
                     .collect();
                 (&synthesized, false, None)
             }
-            ProjectType::InnerBuild => (
-                requester.items(PROJECT_REFERENCE),
-                true,
-                Some(inner_prop_name.as_str()),
-            ),
+            ProjectType::InnerBuild => (requester.items(PROJECT_REFERENCE), true, Some(inner_prop_name.as_str())),
             ProjectType::NonMultitargeting => (requester.items(PROJECT_REFERENCE), true, None),
         };
-        let item_type = if ptype == ProjectType::OuterBuild {
-            INNER_BUILD_REFERENCE
-        } else {
-            PROJECT_REFERENCE
-        };
+        let item_type = if ptype == ProjectType::OuterBuild { INNER_BUILD_REFERENCE } else { PROJECT_REFERENCE };
 
         let sln_xml = requester.prop("CurrentSolutionConfigurationContents");
-        let solution = if sln_xml.trim().is_empty() {
-            None
-        } else {
-            Some(SolutionConfiguration::parse(sln_xml)?)
-        };
-        let dynamic_platforms =
-            valid_boolean_true(requester.prop("EnableDynamicPlatformResolution"));
+        let solution = if sln_xml.trim().is_empty() { None } else { Some(SolutionConfiguration::parse(sln_xml)?) };
+        let dynamic_platforms = valid_boolean_true(requester.prop("EnableDynamicPlatformResolution"));
 
         let mut out = Vec::with_capacity(items.len());
         for item in items {
@@ -459,26 +380,14 @@ impl<'a> Builder<'a> {
                     requester.path
                 )));
             }
-            let ref_path = if ptype == ProjectType::OuterBuild {
-                requester.path.clone()
-            } else {
-                item.full_path()
-            };
+            let ref_path = if ptype == ProjectType::OuterBuild { requester.path.clone() } else { item.full_path() };
 
-            let mut props = global_properties_for_item(
-                item,
-                &requester.global_props,
-                use_pr_modifier,
-                undefine_inner,
-            )?;
+            let mut props = global_properties_for_item(item, &requester.global_props, use_pr_modifier, undefine_inner)?;
 
             let mut configuration_defined = false;
             if let Some(sln) = &solution {
                 let guid = lower(&item.metadata_value("Project"));
-                let found = sln
-                    .by_guid
-                    .get(&guid)
-                    .or_else(|| sln.by_path.get(&paths::path_key(&ref_path)));
+                let found = sln.by_guid.get(&guid).or_else(|| sln.by_path.get(&paths::path_key(&ref_path)));
                 match found {
                     Some(cfg) => {
                         let parts: Vec<&str> = cfg.split('|').collect();
@@ -491,9 +400,7 @@ impl<'a> Builder<'a> {
                         configuration_defined = true;
                     }
                     None => {
-                        if !valid_boolean_false(
-                            requester.prop("ShouldUnsetParentConfigurationAndPlatform"),
-                        ) {
+                        if !valid_boolean_false(requester.prop("ShouldUnsetParentConfigurationAndPlatform")) {
                             props.remove("Configuration");
                             props.remove("Platform");
                         } else {
@@ -520,28 +427,17 @@ impl<'a> Builder<'a> {
                 }
             }
 
-            let edge = EdgeItem {
-                item_type: item_type.to_string(),
-                include: item.evaluated_include(),
-                targets: item.metadata_value("Targets"),
-            };
+            let edge =
+                EdgeItem { item_type: item_type.to_string(), include: item.evaluated_include(), targets: item.metadata_value("Targets") };
 
             if self.mode == GraphMode::Full && item.has_metadata("SetTargetFramework") {
                 let discovery = self.eval_no_globals(&ref_path)?;
-                if !discovery.prop("TargetFrameworks").trim().is_empty()
-                    || !discovery.prop("TargetFramework").trim().is_empty()
-                {
+                if !discovery.prop("TargetFrameworks").trim().is_empty() || !discovery.prop("TargetFramework").trim().is_empty() {
                     props.remove("TargetFramework");
                 }
             }
 
-            out.push(ReferenceInfo {
-                config: Config {
-                    path: ref_path,
-                    props,
-                },
-                item: edge,
-            });
+            out.push(ReferenceInfo { config: Config { path: ref_path, props }, item: edge });
         }
         Ok(out)
     }
@@ -556,10 +452,7 @@ fn global_properties_for_item(
 ) -> Result<GlobalProps> {
     let mut parts = Parts {
         properties: split_property_pairs("Properties", &item.metadata_value("Properties"))?,
-        additional: split_property_pairs(
-            "AdditionalProperties",
-            &item.metadata_value("AdditionalProperties"),
-        )?,
+        additional: split_property_pairs("AdditionalProperties", &item.metadata_value("AdditionalProperties"))?,
         undefine: split_names(&item.metadata_value("UndefineProperties")),
     };
 
@@ -617,13 +510,7 @@ struct GraphState {
 }
 
 impl GraphState {
-    fn add_reference(
-        &mut self,
-        from: usize,
-        to: usize,
-        item: EdgeItem,
-        default_targets: &[String],
-    ) {
+    fn add_reference(&mut self, from: usize, to: usize, item: EdgeItem, default_targets: &[String]) {
         if !self.references[from].contains(&to) {
             self.references[from].push(to);
         }
@@ -635,13 +522,9 @@ impl GraphState {
                 self.edges.insert((from, to), item);
             }
             Some(existing) => {
-                let keep_new = eq_ignore_case(&existing.item_type, TRANSITIVE_REFERENCE)
-                    && eq_ignore_case(&item.item_type, PROJECT_REFERENCE);
-                let mut keep = if keep_new {
-                    item.clone()
-                } else {
-                    existing.clone()
-                };
+                let keep_new =
+                    eq_ignore_case(&existing.item_type, TRANSITIVE_REFERENCE) && eq_ignore_case(&item.item_type, PROJECT_REFERENCE);
+                let mut keep = if keep_new { item.clone() } else { existing.clone() };
                 if !eq_ignore_case(&existing.targets, &item.targets) {
                     let eff = |t: &str| {
                         if t.trim().is_empty() {
@@ -668,18 +551,13 @@ pub fn build_graph(shared: &Shared, opts: &GraphOptions) -> Result<ProjectGraph>
     for ep in &opts.entry_points {
         let l = ep.path.to_ascii_lowercase();
         if l.ends_with(".sln") || l.ends_with(".slnx") || l.ends_with(".slnf") {
-            return Err(EvalError::unsupported(
-                "Solution entry points are not yet supported by the native graph builder",
-            ));
+            return Err(EvalError::unsupported("Solution entry points are not yet supported by the native graph builder"));
         }
     }
 
     let mut extract_props: Vec<String> = GRAPH_PROPERTIES.iter().map(|s| s.to_string()).collect();
     extract_props.extend(opts.extra_properties.iter().cloned());
-    let mut extract_items = vec![
-        PROJECT_REFERENCE.to_string(),
-        PROJECT_REFERENCE_TARGETS.to_string(),
-    ];
+    let mut extract_items = vec![PROJECT_REFERENCE.to_string(), PROJECT_REFERENCE_TARGETS.to_string()];
     for t in &opts.extra_item_types {
         if !extract_items.iter().any(|x| eq_ignore_case(x, t)) {
             extract_items.push(t.clone());
@@ -689,6 +567,7 @@ pub fn build_graph(shared: &Shared, opts: &GraphOptions) -> Result<ProjectGraph>
     let builder = Builder {
         shared,
         mode: opts.mode,
+        retain: opts.retain_evaluations,
         extract_props,
         extract_items,
         parsed: Mutex::new(HashMap::new()),
@@ -697,9 +576,7 @@ pub fn build_graph(shared: &Shared, opts: &GraphOptions) -> Result<ProjectGraph>
         no_globals_cache: Mutex::new(HashMap::new()),
     };
 
-    let cwd = std::env::current_dir()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let cwd = std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let entry_configs: Vec<Config> = opts
         .entry_points
         .iter()
@@ -708,22 +585,14 @@ pub fn build_graph(shared: &Shared, opts: &GraphOptions) -> Result<ProjectGraph>
             if !props.contains("IsGraphBuild") {
                 props.set("IsGraphBuild", "true".to_string());
             }
-            Config {
-                path: paths::full_path(&cwd, &paths::fix_separators(&ep.path)),
-                props,
-            }
+            Config { path: paths::full_path(&cwd, &paths::fix_separators(&ep.path)), props }
         })
         .collect();
 
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(opts.parallelism.max(1))
         .build()
-        .map_err(|e| {
-            EvalError::new(
-                ErrorKind::Internal,
-                format!("Failed to create thread pool: {e}"),
-            )
-        })?;
+        .map_err(|e| EvalError::new(ErrorKind::Internal, format!("Failed to create thread pool: {e}")))?;
     pool.scope(|s| {
         for c in &entry_configs {
             let c = c.clone();
@@ -746,19 +615,11 @@ pub fn build_graph(shared: &Shared, opts: &GraphOptions) -> Result<ProjectGraph>
             sa.cmp(&sb)
         })
     });
-    let index: HashMap<ConfigKey, usize> = keys
-        .iter()
-        .enumerate()
-        .map(|(i, k)| ((*k).clone(), i))
-        .collect();
+    let index: HashMap<ConfigKey, usize> = keys.iter().enumerate().map(|(i, k)| ((*k).clone(), i)).collect();
     let projects: Vec<Arc<ParsedProject>> = keys.iter().map(|k| parsed[*k].clone()).collect();
     let n = projects.len();
 
-    let mut st = GraphState {
-        references: vec![Vec::new(); n],
-        referencing: vec![Vec::new(); n],
-        edges: HashMap::new(),
-    };
+    let mut st = GraphState { references: vec![Vec::new(); n], referencing: vec![Vec::new(); n], edges: HashMap::new() };
 
     // Direct + transitive edges.
     let mut transitive_cache: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -766,20 +627,11 @@ pub fn build_graph(shared: &Shared, opts: &GraphOptions) -> Result<ProjectGraph>
         let requires_transitive = requires_transitive(p)?;
         for r in &p.references {
             let target = index[&r.config.key()];
-            st.add_reference(
-                i,
-                target,
-                r.item.clone(),
-                &projects[target].eval.default_targets,
-            );
+            st.add_reference(i, target, r.item.clone(), &projects[target].eval.default_targets);
             if requires_transitive {
                 let trans = transitive_refs(target, &projects, &index, &mut transitive_cache);
                 for t in trans {
-                    let item = EdgeItem {
-                        item_type: TRANSITIVE_REFERENCE.into(),
-                        include: r.config.path.clone(),
-                        targets: String::new(),
-                    };
+                    let item = EdgeItem { item_type: TRANSITIVE_REFERENCE.into(), include: r.config.path.clone(), targets: String::new() };
                     st.add_reference(i, t, item, &projects[t].eval.default_targets);
                 }
             }
@@ -788,9 +640,7 @@ pub fn build_graph(shared: &Shared, opts: &GraphOptions) -> Result<ProjectGraph>
 
     // AddInnerBuildEdges.
     for outer in 0..n {
-        if projects[outer].project_type != ProjectType::OuterBuild
-            || st.referencing[outer].is_empty()
-        {
+        if projects[outer].project_type != ProjectType::OuterBuild || st.referencing[outer].is_empty() {
             continue;
         }
         let inners = st.references[outer].clone();
@@ -811,17 +661,9 @@ pub fn build_graph(shared: &Shared, opts: &GraphOptions) -> Result<ProjectGraph>
 
     let entry_points: Vec<usize> = entry_configs.iter().map(|c| index[&c.key()]).collect();
     detect_cycles(&entry_points, &st.references, &projects)?;
-    let roots: Vec<usize> = entry_points
-        .iter()
-        .copied()
-        .filter(|&e| st.referencing[e].is_empty())
-        .collect();
+    let roots: Vec<usize> = entry_points.iter().copied().filter(|&e| st.referencing[e].is_empty()).collect();
 
-    let GraphState {
-        references,
-        referencing,
-        edges,
-    } = st;
+    let GraphState { references, referencing, edges } = st;
     let nodes: Vec<Node> = projects
         .iter()
         .zip(references.into_iter().zip(referencing))
@@ -834,13 +676,7 @@ pub fn build_graph(shared: &Shared, opts: &GraphOptions) -> Result<ProjectGraph>
         })
         .collect();
 
-    let mut graph = ProjectGraph {
-        nodes,
-        edges,
-        entry_points,
-        roots,
-        target_lists: None,
-    };
+    let mut graph = ProjectGraph { nodes, edges, entry_points, roots, target_lists: None };
     if let Some(t) = &opts.entry_targets {
         graph.target_lists = Some(get_target_lists(&graph, t)?);
     }
@@ -852,9 +688,7 @@ fn requires_transitive(p: &ParsedProject) -> Result<bool> {
         return Ok(false);
     }
     let e = &p.eval;
-    if e.prop("AddTransitiveProjectReferencesInStaticGraph")
-        .trim()
-        .is_empty()
+    if e.prop("AddTransitiveProjectReferencesInStaticGraph").trim().is_empty()
         && msbuild_string_is_true(e.prop("UsingMicrosoftNETSdk"))?
         && !msbuild_string_is_true(e.prop("DisableTransitiveProjectReferences"))?
     {
@@ -880,10 +714,7 @@ fn transitive_refs(
     let p = &projects[node];
     for r in &p.references {
         let target = index[&r.config.key()];
-        if !(p.project_type == ProjectType::OuterBuild
-            && projects[target].project_type == ProjectType::InnerBuild)
-            && seen.insert(target)
-        {
+        if !(p.project_type == ProjectType::OuterBuild && projects[target].project_type == ProjectType::InnerBuild) && seen.insert(target) {
             result.push(target);
         }
         for t in transitive_refs(target, projects, index, cache) {
@@ -896,11 +727,7 @@ fn transitive_refs(
     result
 }
 
-fn detect_cycles(
-    entry_points: &[usize],
-    refs: &[Vec<usize>],
-    projects: &[Arc<ParsedProject>],
-) -> Result<()> {
+fn detect_cycles(entry_points: &[usize], refs: &[Vec<usize>], projects: &[Arc<ParsedProject>]) -> Result<()> {
     #[derive(PartialEq, Clone, Copy)]
     enum S {
         InProcess,
@@ -930,7 +757,10 @@ fn detect_cycles(
                 Some(S::InProcess) => {
                     if r == node {
                         let msg = format(&[path(node), path(node)]);
-                        return Err(EvalError::new(ErrorKind::CircularDependency, format!("MSB4251: There is a circular dependency involving the following projects: {msg}")));
+                        return Err(EvalError::new(
+                            ErrorKind::CircularDependency,
+                            format!("MSB4251: There is a circular dependency involving the following projects: {msg}"),
+                        ));
                     }
                     return Ok(Some(vec![path(r)]));
                 }
@@ -941,7 +771,10 @@ fn detect_cycles(
                             cycle.push(path(r));
                             cycle.push(path(node));
                             let msg = format(&cycle);
-                            return Err(EvalError::new(ErrorKind::CircularDependency, format!("MSB4251: There is a circular dependency involving the following projects: {msg}")));
+                            return Err(EvalError::new(
+                                ErrorKind::CircularDependency,
+                                format!("MSB4251: There is a circular dependency involving the following projects: {msg}"),
+                            ));
                         }
                         cycle.push(path(r));
                         return Ok(Some(cycle));
@@ -968,10 +801,7 @@ struct TargetSpec {
     skip_if_nonexistent: bool,
 }
 
-fn targets_to_propagate(
-    project: &EvaluatedProject,
-    entry_targets: &[String],
-) -> Result<(Vec<TargetSpec>, Vec<TargetSpec>)> {
+fn targets_to_propagate(project: &EvaluatedProject, entry_targets: &[String]) -> Result<(Vec<TargetSpec>, Vec<TargetSpec>)> {
     let mut outer = Vec::new();
     let mut inner = Vec::new();
     let prts = project.items(PROJECT_REFERENCE_TARGETS);
@@ -982,10 +812,7 @@ fn targets_to_propagate(
                 let is_outer = msbuild_string_is_true(&prt.metadata_value("OuterBuild"))?;
                 let dest = if is_outer { &mut outer } else { &mut inner };
                 for t in split_semicolon(&prt.metadata_value("Targets")) {
-                    dest.push(TargetSpec {
-                        target: t,
-                        skip_if_nonexistent: skip,
-                    });
+                    dest.push(TargetSpec { target: t, skip_if_nonexistent: skip });
                 }
             }
         }
@@ -993,11 +820,7 @@ fn targets_to_propagate(
     Ok((outer, inner))
 }
 
-fn expand_default_targets(
-    targets: &[String],
-    default_targets: &[String],
-    edge: &EdgeItem,
-) -> Vec<String> {
+fn expand_default_targets(targets: &[String], default_targets: &[String], edge: &EdgeItem) -> Vec<String> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
     let mut add = |t: &str, out: &mut Vec<String>| {
@@ -1027,47 +850,30 @@ fn expand_default_targets(
     out
 }
 
-pub fn get_target_lists(
-    graph: &ProjectGraph,
-    entry_targets: &[String],
-) -> Result<Vec<Vec<String>>> {
+pub fn get_target_lists(graph: &ProjectGraph, entry_targets: &[String]) -> Result<Vec<Vec<String>>> {
     if entry_targets.iter().any(|t| t.trim().is_empty()) {
-        return Err(EvalError::new(
-            ErrorKind::InvalidRequest,
-            "Target names cannot be null or empty",
-        ));
+        return Err(EvalError::new(ErrorKind::InvalidRequest, "Target names cannot be null or empty"));
     }
     let n = graph.nodes.len();
     let mut lists: Vec<Vec<String>> = vec![Vec::new(); n];
     let mut encountered: HashSet<(usize, Vec<String>)> = HashSet::new();
     let mut queue: VecDeque<(usize, Vec<String>)> = VecDeque::new();
-    let enqueue = |node: usize,
-                   targets: Vec<String>,
-                   encountered: &mut HashSet<(usize, Vec<String>)>,
-                   queue: &mut VecDeque<(usize, Vec<String>)>| {
-        let key = (node, targets.iter().map(|t| lower(t)).collect::<Vec<_>>());
-        if encountered.insert(key) {
-            queue.push_back((node, targets));
-        }
-    };
+    let enqueue =
+        |node: usize, targets: Vec<String>, encountered: &mut HashSet<(usize, Vec<String>)>, queue: &mut VecDeque<(usize, Vec<String>)>| {
+            let key = (node, targets.iter().map(|t| lower(t)).collect::<Vec<_>>());
+            if encountered.insert(key) {
+                queue.push_back((node, targets));
+            }
+        };
 
     if entry_targets.is_empty() {
         for &e in &graph.entry_points {
-            enqueue(
-                e,
-                graph.nodes[e].eval.default_targets.clone(),
-                &mut encountered,
-                &mut queue,
-            );
+            enqueue(e, graph.nodes[e].eval.default_targets.clone(), &mut encountered, &mut queue);
         }
     } else {
         for t in entry_targets {
             for &e in &graph.entry_points {
-                let targets = if eq_ignore_case(t, "Build") {
-                    graph.nodes[e].eval.default_targets.clone()
-                } else {
-                    vec![t.clone()]
-                };
+                let targets = if eq_ignore_case(t, "Build") { graph.nodes[e].eval.default_targets.clone() } else { vec![t.clone()] };
                 enqueue(e, targets, &mut encountered, &mut queue);
             }
         }
@@ -1086,18 +892,12 @@ pub fn get_target_lists(
                 ProjectType::OuterBuild => Box::new(outer.iter()),
                 _ => Box::new(outer.iter().chain(inner.iter())),
             };
-            let applicable: Vec<String> = specs
-                .filter(|s| !s.skip_if_nonexistent || rnode.eval.has_target(&s.target))
-                .map(|s| s.target.clone())
-                .collect();
+            let applicable: Vec<String> =
+                specs.filter(|s| !s.skip_if_nonexistent || rnode.eval.has_target(&s.target)).map(|s| s.target.clone()).collect();
             if applicable.is_empty() {
                 continue;
             }
-            let expanded = expand_default_targets(
-                &applicable,
-                &rnode.eval.default_targets,
-                &graph.edges[&(node, r)],
-            );
+            let expanded = expand_default_targets(&applicable, &rnode.eval.default_targets, &graph.edges[&(node, r)]);
             enqueue(r, expanded, &mut encountered, &mut queue);
         }
     }
@@ -1116,34 +916,16 @@ mod tests {
     #[test]
     fn property_pairs() {
         let p = split_property_pairs("Properties", "A=1;B= x ;C").unwrap();
-        assert_eq!(
-            p,
-            vec![
-                ("A".to_string(), "1".to_string()),
-                ("B".to_string(), "x;C".to_string())
-            ]
-        );
+        assert_eq!(p, vec![("A".to_string(), "1".to_string()), ("B".to_string(), "x;C".to_string())]);
         assert!(split_property_pairs("Properties", "NoEquals").is_err());
-        assert_eq!(
-            split_property_pairs("P", ";;A=$(x)").unwrap()[0].1,
-            "%24%28x%29"
-        );
+        assert_eq!(split_property_pairs("P", ";;A=$(x)").unwrap()[0].1, "%24%28x%29");
     }
 
     #[test]
     fn nearest_platform() {
-        assert_eq!(
-            get_nearest_platform("", "", "x64;AnyCPU", "", "", "x86"),
-            "AnyCPU"
-        );
-        assert_eq!(
-            get_nearest_platform("", "", "x64;x86", "", "", "x86"),
-            "x86"
-        );
-        assert_eq!(
-            get_nearest_platform("", "", "x64", "", "x86=x64", "x86"),
-            "x64"
-        );
+        assert_eq!(get_nearest_platform("", "", "x64;AnyCPU", "", "", "x86"), "AnyCPU");
+        assert_eq!(get_nearest_platform("", "", "x64;x86", "", "", "x86"), "x86");
+        assert_eq!(get_nearest_platform("", "", "x64", "", "x86=x64", "x86"), "x64");
         assert_eq!(get_nearest_platform("", "x86", "x86", "", "", "x86"), "");
     }
 }

@@ -45,28 +45,12 @@ pub fn is_well_known(name: &str) -> bool {
 }
 
 impl Item {
-    pub fn new(
-        include: String,
-        defining_file: Arc<str>,
-        project_dir: Arc<str>,
-        defaults: Option<Arc<MetadataList>>,
-    ) -> Self {
-        Item {
-            include,
-            metadata: Vec::new(),
-            defaults,
-            defining_file,
-            project_dir,
-            recursive_dir: None,
-        }
+    pub fn new(include: String, defining_file: Arc<str>, project_dir: Arc<str>, defaults: Option<Arc<MetadataList>>) -> Self {
+        Item { include, metadata: Vec::new(), defaults, defining_file, project_dir, recursive_dir: None }
     }
 
     pub fn set_metadata(&mut self, name: &str, value: String) {
-        if let Some(e) = self
-            .metadata
-            .iter_mut()
-            .find(|(n, _)| eq_ignore_case(n, name))
-        {
+        if let Some(e) = self.metadata.iter_mut().find(|(n, _)| eq_ignore_case(n, name)) {
             e.1 = value;
         } else {
             self.metadata.push((name.into(), value));
@@ -74,21 +58,12 @@ impl Item {
     }
 
     pub fn cleared(&self) -> Item {
-        Item {
-            metadata: Vec::new(),
-            defaults: None,
-            ..self.clone()
-        }
+        Item { metadata: Vec::new(), defaults: None, ..self.clone() }
     }
 
     /// Custom metadata defined directly or via item definitions.
     pub fn get_custom(&self, name: &str) -> Option<&str> {
-        if let Some((_, v)) = self
-            .metadata
-            .iter()
-            .rev()
-            .find(|(n, _)| eq_ignore_case(n, name))
-        {
+        if let Some((_, v)) = self.metadata.iter().rev().find(|(n, _)| eq_ignore_case(n, name)) {
             return Some(v);
         }
         if let Some(d) = &self.defaults {
@@ -114,9 +89,7 @@ impl Item {
 
     /// Unescaped metadata value, "" if undefined (like `GetMetadataValue`).
     pub fn metadata_value(&self, name: &str) -> String {
-        self.get_metadata(name)
-            .map(|v| unescape(&v).into_owned())
-            .unwrap_or_default()
+        self.get_metadata(name).map(|v| unescape(&v).into_owned()).unwrap_or_default()
     }
 
     pub fn evaluated_include(&self) -> String {
@@ -124,10 +97,7 @@ impl Item {
     }
 
     pub fn full_path(&self) -> String {
-        paths::full_path(
-            &self.project_dir,
-            &paths::fix_separators(&unescape(&self.include)),
-        )
+        paths::full_path(&self.project_dir, &paths::fix_separators(&unescape(&self.include)))
     }
 
     fn well_known(&self, name: &str) -> Option<String> {
@@ -154,12 +124,8 @@ impl Item {
             }
             "recursivedir" => self.recursive_dir.clone().unwrap_or_default(),
             "definingprojectfullpath" => self.defining_file.to_string(),
-            "definingprojectdirectory" => paths::ensure_trailing_slash(
-                paths::directory_name(&self.defining_file).unwrap_or(""),
-            ),
-            "definingprojectname" => {
-                paths::file_name_without_extension(&self.defining_file).to_string()
-            }
+            "definingprojectdirectory" => paths::ensure_trailing_slash(paths::directory_name(&self.defining_file).unwrap_or("")),
+            "definingprojectname" => paths::file_name_without_extension(&self.defining_file).to_string(),
             "definingprojectextension" => paths::extension(&self.defining_file).to_string(),
             "modifiedtime" | "createdtime" | "accessedtime" => return None,
             _ => return None,

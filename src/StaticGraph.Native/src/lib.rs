@@ -20,4 +20,5 @@ pub mod items;
 pub mod paths;
 pub mod props;
 pub mod sdk;
+pub mod session;
 pub mod xml;

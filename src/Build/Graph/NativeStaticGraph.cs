@@ -11,6 +11,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Build.Construction;
 using Microsoft.Build.Evaluation;
+using Microsoft.Build.Framework;
 #if NET
 using System.Runtime.CompilerServices;
 #endif
@@ -335,11 +336,21 @@ internal sealed class NativeStaticGraph
     /// </summary>
     private sealed class HostSdkResolver : IDisposable
     {
+        private const string ProbeImport = "__native_graph_sdk_probe__.props";
+
         private readonly ProjectCollection _projectCollection;
         private readonly ConcurrentDictionary<string, Lazy<IntPtr>> _results = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, string?> _globalJsonByDirectory = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, ConcurrentQueue<string>> _probeImports = new(StringComparer.OrdinalIgnoreCase);
 
-        public HostSdkResolver(ProjectCollection projectCollection) => _projectCollection = projectCollection;
+        public HostSdkResolver(ProjectCollection projectCollection)
+        {
+            // A private collection with the same toolset sources: probe evaluations must not hit the host's loggers. Its own
+            // logger records where MSBuild resolved the (missing) probe import, which yields the SDK directories without
+            // evaluating the SDK's props.
+            _projectCollection = new ProjectCollection(projectCollection.ToolsetLocations);
+            _projectCollection.RegisterLogger(new ProbeLogger(_probeImports));
+        }
 
         /// <summary>Returns a NUL-terminated UTF-8 string owned by this instance, or zero if unresolved.</summary>
         public IntPtr Resolve(string name, string version, string projectDirectory)
@@ -370,26 +381,25 @@ internal sealed class NativeStaticGraph
             {
                 ProjectRootElement root = ProjectRootElement.Create(_projectCollection);
                 root.FullPath = Path.Combine(projectDirectory, $"__native_graph_sdk_probe_{Guid.NewGuid():N}.proj");
-                ProjectImportElement import = root.AddImport("Sdk.props");
+                ProjectImportElement import = root.AddImport(ProbeImport);
                 import.Sdk = name;
                 if (!string.IsNullOrEmpty(version))
                 {
                     import.Version = version;
                 }
 
+                var imports = new ConcurrentQueue<string>();
+                _probeImports[root.FullPath] = imports;
                 var project = new Project(root, globalProperties: null, toolsVersion: null, _projectCollection, ProjectLoadSettings.IgnoreMissingImports);
                 try
                 {
                     var directories = new List<string>();
-                    foreach (ResolvedImport resolved in project.Imports)
+                    foreach (string importPath in imports)
                     {
-                        if (ReferenceEquals(resolved.ImportingElement, import))
+                        string? dir = Path.GetDirectoryName(importPath);
+                        if (dir is not null && !directories.Contains(dir, StringComparer.OrdinalIgnoreCase))
                         {
-                            string? dir = Path.GetDirectoryName(resolved.ImportedProject.FullPath);
-                            if (dir is not null && !directories.Contains(dir, StringComparer.OrdinalIgnoreCase))
-                            {
-                                directories.Add(dir);
-                            }
+                            directories.Add(dir);
                         }
                     }
 
@@ -397,6 +407,7 @@ internal sealed class NativeStaticGraph
                 }
                 finally
                 {
+                    _probeImports.TryRemove(root.FullPath, out _);
                     _projectCollection.UnloadProject(project);
                 }
             }
@@ -404,6 +415,29 @@ internal sealed class NativeStaticGraph
             {
                 // Let the native resolvers try (and report a precise error if they can't resolve it either).
                 return null;
+            }
+        }
+
+        /// <summary>Records SDK-resolved paths of skipped probe imports, per probe project.</summary>
+        private sealed class ProbeLogger(ConcurrentDictionary<string, ConcurrentQueue<string>> probeImports) : ILogger
+        {
+            public LoggerVerbosity Verbosity { get; set; } = LoggerVerbosity.Diagnostic;
+
+            public string? Parameters { get; set; }
+
+            public void Initialize(IEventSource eventSource) => eventSource.MessageRaised += (_, e) =>
+            {
+                if (e is ProjectImportedEventArgs { ImportIgnored: true, ImportedProjectFile: { } file } imported &&
+                    string.Equals(imported.UnexpandedProject, ProbeImport, StringComparison.Ordinal) &&
+                    imported.ProjectFile is { } probe &&
+                    probeImports.TryGetValue(probe, out ConcurrentQueue<string>? imports))
+                {
+                    imports.Enqueue(file);
+                }
+            };
+
+            public void Shutdown()
+            {
             }
         }
 
@@ -422,6 +456,7 @@ internal sealed class NativeStaticGraph
 
         public void Dispose()
         {
+            _projectCollection.Dispose();
             foreach (Lazy<IntPtr> p in _results.Values)
             {
                 if (p.IsValueCreated && p.Value != IntPtr.Zero)

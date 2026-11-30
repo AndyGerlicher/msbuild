@@ -21,12 +21,8 @@ pub enum SdkResolution {
 /// Host-provided SDK resolver. Returns NULL if the host can't resolve the SDK (the native resolvers are tried),
 /// "" if it resolved to no imports, otherwise `;`-separated SDK directories. The returned string is owned by
 /// the host and must stay valid until the graph build call returns.
-pub type SdkResolveCallback = unsafe extern "C" fn(
-    ctx: *mut c_void,
-    name: *const c_char,
-    version: *const c_char,
-    project_dir: *const c_char,
-) -> *const c_char;
+pub type SdkResolveCallback =
+    unsafe extern "C" fn(ctx: *mut c_void, name: *const c_char, version: *const c_char, project_dir: *const c_char) -> *const c_char;
 
 #[derive(Clone, Copy)]
 pub struct HostSdkResolver {
@@ -41,29 +37,16 @@ unsafe impl Sync for HostSdkResolver {}
 impl HostSdkResolver {
     fn resolve(&self, sdk: &SdkReference, project_dir: &str) -> Option<SdkResolution> {
         let name = CString::new(sdk.name.as_str()).ok()?;
-        let version = CString::new(
-            sdk.version
-                .clone()
-                .or_else(|| sdk.min_version.clone())
-                .unwrap_or_default(),
-        )
-        .ok()?;
+        let version = CString::new(sdk.version.clone().or_else(|| sdk.min_version.clone()).unwrap_or_default()).ok()?;
         let dir = CString::new(project_dir).ok()?;
         // SAFETY: arguments are valid NUL-terminated strings for the duration of the call.
-        let r =
-            unsafe { (self.callback)(self.context, name.as_ptr(), version.as_ptr(), dir.as_ptr()) };
+        let r = unsafe { (self.callback)(self.context, name.as_ptr(), version.as_ptr(), dir.as_ptr()) };
         if r.is_null() {
             return None;
         }
         // SAFETY: host guarantees a valid NUL-terminated UTF-8 string.
         let s = unsafe { CStr::from_ptr(r) }.to_string_lossy().into_owned();
-        Some(SdkResolution::Dirs(
-            s.split(';')
-                .map(|d| d.trim())
-                .filter(|d| !d.is_empty())
-                .map(|d| d.to_string())
-                .collect(),
-        ))
+        Some(SdkResolution::Dirs(s.split(';').map(|d| d.trim()).filter(|d| !d.is_empty()).map(|d| d.to_string()).collect()))
     }
 }
 
@@ -82,33 +65,17 @@ impl SdkReference {
             Some((n, v)) => {
                 let v = v.trim();
                 if let Some(min) = v.strip_prefix("min=") {
-                    SdkReference {
-                        name: n.trim().into(),
-                        version: None,
-                        min_version: Some(min.into()),
-                    }
+                    SdkReference { name: n.trim().into(), version: None, min_version: Some(min.into()) }
                 } else {
-                    SdkReference {
-                        name: n.trim().into(),
-                        version: Some(v.into()),
-                        min_version: None,
-                    }
+                    SdkReference { name: n.trim().into(), version: Some(v.into()), min_version: None }
                 }
             }
-            None => SdkReference {
-                name: s.into(),
-                version: None,
-                min_version: None,
-            },
+            None => SdkReference { name: s.into(), version: None, min_version: None },
         }
     }
 
     pub fn parse_list(s: &str) -> Vec<SdkReference> {
-        s.split(';')
-            .map(|x| x.trim())
-            .filter(|x| !x.is_empty())
-            .map(SdkReference::parse)
-            .collect()
+        s.split(';').map(|x| x.trim()).filter(|x| !x.is_empty()).map(SdkReference::parse).collect()
     }
 }
 
@@ -123,20 +90,15 @@ pub struct SdkResolver {
     pub resolve_us: std::sync::atomic::AtomicU64,
 }
 
-const WORKLOAD_LOCATORS: &[&str] = &[
-    "Microsoft.NET.SDK.WorkloadAutoImportPropsLocator",
-    "Microsoft.NET.SDK.WorkloadManifestTargetsLocator",
-];
+const WORKLOAD_LOCATORS: &[&str] =
+    &["Microsoft.NET.SDK.WorkloadAutoImportPropsLocator", "Microsoft.NET.SDK.WorkloadManifestTargetsLocator"];
 
 impl SdkResolver {
     pub fn new(sdks_paths: Vec<String>, nuget_packages: Option<String>) -> Self {
-        let nuget_packages = nuget_packages
-            .or_else(|| std::env::var("NUGET_PACKAGES").ok())
-            .or_else(|| {
-                let home =
-                    std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok()?;
-                Some(paths::combine(&paths::combine(&home, ".nuget"), "packages"))
-            });
+        let nuget_packages = nuget_packages.or_else(|| std::env::var("NUGET_PACKAGES").ok()).or_else(|| {
+            let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok()?;
+            Some(paths::combine(&paths::combine(&home, ".nuget"), "packages"))
+        });
         SdkResolver {
             sdks_paths,
             nuget_packages,
@@ -203,18 +165,10 @@ impl SdkResolver {
             }
         }
 
-        let version = sdk
-            .version
-            .clone()
-            .or_else(|| self.global_json_version(project_dir, &sdk.name));
+        let version = sdk.version.clone().or_else(|| self.global_json_version(project_dir, &sdk.name));
         if let (Some(v), Some(root)) = (version.as_ref(), self.nuget_packages.as_ref()) {
-            let dir = paths::combine(
-                &paths::combine(
-                    &paths::combine(root, &sdk.name.to_ascii_lowercase()),
-                    &v.to_ascii_lowercase(),
-                ),
-                "Sdk",
-            );
+            let dir =
+                paths::combine(&paths::combine(&paths::combine(root, &sdk.name.to_ascii_lowercase()), &v.to_ascii_lowercase()), "Sdk");
             if paths::dir_exists(&dir) {
                 return Ok(SdkResolution::Dirs(vec![dir]));
             }
@@ -224,24 +178,16 @@ impl SdkResolver {
             )));
         }
 
-        if WORKLOAD_LOCATORS
-            .iter()
-            .any(|w| w.eq_ignore_ascii_case(&sdk.name))
-        {
+        if WORKLOAD_LOCATORS.iter().any(|w| w.eq_ignore_ascii_case(&sdk.name)) {
             return Ok(SdkResolution::Dirs(Vec::new()));
         }
 
-        Err(EvalError::invalid(format!(
-            "Could not resolve SDK \"{}\".",
-            sdk.name
-        )))
+        Err(EvalError::invalid(format!("Could not resolve SDK \"{}\".", sdk.name)))
     }
 
     fn global_json_version(&self, project_dir: &str, name: &str) -> Option<String> {
         let sdks = self.global_json_sdks(project_dir)?;
-        sdks.iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.clone())
+        sdks.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone())
     }
 
     fn global_json_sdks(&self, start: &str) -> Option<HashMap<String, String>> {
@@ -256,9 +202,7 @@ impl SdkResolver {
                 break Some(candidate);
             }
             match paths::directory_name(dir.trim_end_matches(paths::is_sep)) {
-                Some(p) if p.len() < dir.trim_end_matches(paths::is_sep).len() && !p.is_empty() => {
-                    dir = p.to_string()
-                }
+                Some(p) if p.len() < dir.trim_end_matches(paths::is_sep).len() && !p.is_empty() => dir = p.to_string(),
                 _ => break None,
             }
         };
@@ -266,11 +210,7 @@ impl SdkResolver {
             let text = std::fs::read_to_string(f).ok()?;
             let v: serde_json::Value = serde_json::from_str(&text).ok()?;
             let sdks = v.get("msbuild-sdks")?.as_object()?;
-            Some(
-                sdks.iter()
-                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                    .collect(),
-            )
+            Some(sdks.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string()))).collect())
         });
         self.global_json.lock().unwrap().insert(key, result.clone());
         result

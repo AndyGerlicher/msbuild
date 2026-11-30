@@ -19,8 +19,7 @@ pub fn fix_separators(p: &str) -> String {
 pub fn is_rooted(p: &str) -> bool {
     let b = p.as_bytes();
     if cfg!(windows) {
-        (b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic())
-            || (!b.is_empty() && (b[0] == b'\\' || b[0] == b'/'))
+        (b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic()) || (!b.is_empty() && (b[0] == b'\\' || b[0] == b'/'))
     } else {
         !b.is_empty() && (b[0] == b'/' || b[0] == b'\\')
     }
@@ -30,8 +29,7 @@ pub fn is_rooted(p: &str) -> bool {
 fn is_fully_qualified(p: &str) -> bool {
     let b = p.as_bytes();
     if cfg!(windows) {
-        (b.len() >= 3 && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
-            || (b.len() >= 2 && is_sep(b[0] as char) && is_sep(b[1] as char))
+        (b.len() >= 3 && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')) || (b.len() >= 2 && is_sep(b[0] as char) && is_sep(b[1] as char))
     } else {
         p.starts_with('/')
     }
@@ -59,10 +57,7 @@ pub fn combine(base: &str, rel: &str) -> String {
 pub fn full_path(base_dir: &str, path: &str) -> String {
     let combined = if is_fully_qualified(path) {
         path.to_string()
-    } else if cfg!(windows)
-        && is_rooted(path)
-        && !path.as_bytes().get(1).is_some_and(|&c| c == b':')
-    {
+    } else if cfg!(windows) && is_rooted(path) && !path.as_bytes().get(1).is_some_and(|&c| c == b':') {
         // Drive-relative root (\foo): take the drive from the base.
         format!("{}{}", &base_dir[..2.min(base_dir.len())], path)
     } else {
@@ -203,6 +198,25 @@ fn fs_cache() -> &'static std::sync::RwLock<std::collections::HashMap<String, u8
 
 pub fn clear_fs_cache() {
     fs_cache().write().unwrap().clear();
+    dir_cache().write().unwrap().clear();
+}
+
+pub type DirListing = std::sync::Arc<(Vec<String>, Vec<String>)>;
+
+static DIR_CACHE: std::sync::OnceLock<std::sync::RwLock<std::collections::HashMap<String, DirListing>>> = std::sync::OnceLock::new();
+
+fn dir_cache() -> &'static std::sync::RwLock<std::collections::HashMap<String, DirListing>> {
+    DIR_CACHE.get_or_init(Default::default)
+}
+
+/// Directory listings (files, directories) shared like the existence cache; `list` computes a missing entry.
+pub fn cached_listing(dir: &str, list: impl FnOnce() -> (Vec<String>, Vec<String>)) -> DirListing {
+    let key = crate::ci::lower(dir.trim_end_matches(is_sep));
+    if let Some(l) = dir_cache().read().unwrap().get(&key) {
+        return l.clone();
+    }
+    let l = std::sync::Arc::new(list());
+    dir_cache().write().unwrap().entry(key).or_insert(l).clone()
 }
 
 fn path_kind(p: &str) -> u8 {
@@ -234,10 +248,7 @@ pub fn make_relative(base: &str, path: &str) -> String {
     let bsegs: Vec<&str> = base.split(is_sep).filter(|s| !s.is_empty()).collect();
     let tsegs: Vec<&str> = target.split(is_sep).filter(|s| !s.is_empty()).collect();
     let mut common = 0;
-    while common < bsegs.len()
-        && common < tsegs.len()
-        && crate::ci::eq_ignore_case(bsegs[common], tsegs[common])
-    {
+    while common < bsegs.len() && common < tsegs.len() && crate::ci::eq_ignore_case(bsegs[common], tsegs[common]) {
         common += 1;
     }
     if common == 0 {

@@ -22,11 +22,7 @@ pub struct EvalError {
 
 impl EvalError {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
-        EvalError {
-            kind,
-            message: message.into(),
-            file: None,
-        }
+        EvalError { kind, message: message.into(), file: None }
     }
 
     pub fn unsupported(message: impl Into<String>) -> Self {

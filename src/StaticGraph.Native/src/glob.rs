@@ -69,8 +69,18 @@ fn list_dir(dir: &str) -> (Vec<String>, Vec<String>) {
     (files, dirs)
 }
 
+pub static GLOB_DIRS_LISTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub static GLOB_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Expands an (unescaped) wildcard include relative to `project_dir`.
 pub fn expand(project_dir: &str, pattern: &str) -> Vec<GlobMatch> {
+    expand_pruned(project_dir, pattern, &[])
+}
+
+/// Like `expand`, but never descends into directories matching any of `prune` (directory-prefix matchers derived
+/// from `prefix/**` excludes; see `SpecMatcher::dir_prefix`), like MSBuild's FileMatcher.
+pub fn expand_pruned(project_dir: &str, pattern: &str, prune: &[SpecMatcher]) -> Vec<GlobMatch> {
+    let start = std::time::Instant::now();
     let pattern = paths::fix_separators(pattern);
     let segs: Vec<&str> = pattern.split(paths::SEP).collect();
     let first_wild = segs.iter().position(|s| has_wild(s)).unwrap_or(segs.len());
@@ -85,95 +95,68 @@ pub fn expand(project_dir: &str, pattern: &str) -> Vec<GlobMatch> {
         s.push(paths::SEP);
         s
     };
-    let base_abs = if fixed_written.is_empty() {
-        project_dir.to_string()
-    } else {
-        paths::full_path(project_dir, &fixed_written)
-    };
+    let base_abs = if fixed_written.is_empty() { project_dir.to_string() } else { paths::full_path(project_dir, &fixed_written) };
     let mut rest: Vec<&str> = segs[first_wild..].to_vec();
     if rest.last() == Some(&"**") {
         rest.push("*");
     }
     let mut out = Vec::new();
-    walk(&base_abs, &fixed_written, "", &rest, 0, &mut out);
+    let w = Walker { fixed: &fixed_written, segs: &rest, prune };
+    w.walk(&base_abs, "", 0, &mut out);
+    GLOB_US.fetch_add(start.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
     out
 }
 
-fn walk(dir_abs: &str, fixed: &str, rel: &str, segs: &[&str], i: usize, out: &mut Vec<GlobMatch>) {
-    let seg = segs[i];
-    let is_last = i == segs.len() - 1;
-    let (files, dirs) = list_dir(dir_abs);
-    if is_last {
-        for f in files {
-            if segment_matches(seg, &f) {
-                out.push(GlobMatch {
-                    include: format!("{fixed}{rel}{f}"),
-                    recursive_dir: rel.to_string(),
-                });
-            }
-        }
-        return;
-    }
-    if seg == "**" {
-        // Zero directories.
-        walk_next(dir_abs, fixed, rel, segs, i + 1, out, &files, &dirs);
-        for d in &dirs {
-            let sub = paths::combine(dir_abs, d);
-            let sub_rel = format!("{rel}{d}{}", paths::SEP);
-            walk(&sub, fixed, &sub_rel, segs, i, out);
-        }
-        return;
-    }
-    for d in &dirs {
-        if segment_matches(seg, d) {
-            let sub = paths::combine(dir_abs, d);
-            walk(
-                &sub,
-                fixed,
-                &format!("{rel}{d}{}", paths::SEP),
-                segs,
-                i + 1,
-                out,
-            );
-        }
-    }
+struct Walker<'a> {
+    fixed: &'a str,
+    segs: &'a [&'a str],
+    prune: &'a [SpecMatcher],
 }
 
-#[allow(clippy::too_many_arguments)]
-fn walk_next(
-    dir_abs: &str,
-    fixed: &str,
-    rel: &str,
-    segs: &[&str],
-    i: usize,
-    out: &mut Vec<GlobMatch>,
-    files: &[String],
-    dirs: &[String],
-) {
-    // Same as walk() at index i, but reusing a directory listing.
-    let seg = segs[i];
-    if i == segs.len() - 1 {
-        for f in files {
-            if segment_matches(seg, f) {
-                out.push(GlobMatch {
-                    include: format!("{fixed}{rel}{f}"),
-                    recursive_dir: rel.to_string(),
-                });
-            }
+impl Walker<'_> {
+    fn pruned(&self, dir_abs: &str) -> bool {
+        if self.prune.is_empty() {
+            return false;
         }
-    } else if seg == "**" {
-        walk(dir_abs, fixed, rel, segs, i, out);
-    } else {
+        let key = paths::path_key(dir_abs);
+        self.prune.iter().any(|m| m.matches(dir_abs, &key))
+    }
+
+    fn walk(&self, dir_abs: &str, rel: &str, i: usize, out: &mut Vec<GlobMatch>) {
+        let listing = paths::cached_listing(dir_abs, || {
+            GLOB_DIRS_LISTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            list_dir(dir_abs)
+        });
+        self.walk_listed(dir_abs, rel, i, out, &listing.0, &listing.1);
+    }
+
+    fn walk_listed(&self, dir_abs: &str, rel: &str, i: usize, out: &mut Vec<GlobMatch>, files: &[String], dirs: &[String]) {
+        let seg = self.segs[i];
+        if i == self.segs.len() - 1 {
+            for f in files {
+                if segment_matches(seg, f) {
+                    out.push(GlobMatch { include: format!("{}{rel}{f}", self.fixed), recursive_dir: rel.to_string() });
+                }
+            }
+            return;
+        }
+        if seg == "**" {
+            // Zero directories, then recurse keeping "**".
+            self.walk_listed(dir_abs, rel, i + 1, out, files, dirs);
+            for d in dirs {
+                let sub = paths::combine(dir_abs, d);
+                if !self.pruned(&sub) {
+                    self.walk(&sub, &format!("{rel}{d}{}", paths::SEP), i, out);
+                }
+            }
+            return;
+        }
         for d in dirs {
             if segment_matches(seg, d) {
-                walk(
-                    &paths::combine(dir_abs, d),
-                    fixed,
-                    &format!("{rel}{d}{}", paths::SEP),
-                    segs,
-                    i + 1,
-                    out,
-                );
+                let sub = paths::combine(dir_abs, d);
+                if !self.pruned(&sub) {
+                    self.walk(&sub, &format!("{rel}{d}{}", paths::SEP), i + 1, out);
+                }
             }
         }
     }
@@ -186,6 +169,19 @@ pub enum SpecMatcher {
 }
 
 impl SpecMatcher {
+    /// For a `prefix/**` spec, a matcher for directories whose entire contents the spec excludes.
+    pub fn dir_prefix(project_dir: &str, spec: &str) -> Option<SpecMatcher> {
+        let fixed = paths::fix_separators(spec);
+        let prefix = fixed.strip_suffix("**")?;
+        if !prefix.ends_with(paths::SEP) {
+            return None;
+        }
+        let prefix = prefix.trim_end_matches(paths::SEP);
+        if prefix.is_empty() {
+            return None;
+        }
+        Some(SpecMatcher::new(project_dir, prefix))
+    }
     pub fn new(project_dir: &str, spec: &str) -> SpecMatcher {
         let fixed = paths::fix_separators(spec);
         if !has_wild(&fixed) {
@@ -217,9 +213,21 @@ impl SpecMatcher {
             i += 1;
         }
         re.push('$');
-        match Regex::new(&re) {
-            Ok(r) => SpecMatcher::Pattern(r),
-            Err(_) => SpecMatcher::Literal(paths::path_key(&full)),
+        static REGEX_CACHE: std::sync::OnceLock<std::sync::RwLock<std::collections::HashMap<String, Option<Regex>>>> =
+            std::sync::OnceLock::new();
+        let cache = REGEX_CACHE.get_or_init(Default::default);
+        let cached = cache.read().unwrap().get(&re).cloned();
+        let compiled = match cached {
+            Some(r) => r,
+            None => {
+                let r = Regex::new(&re).ok();
+                cache.write().unwrap().insert(re, r.clone());
+                r
+            }
+        };
+        match compiled {
+            Some(r) => SpecMatcher::Pattern(r),
+            None => SpecMatcher::Literal(paths::path_key(&full)),
         }
     }
 
@@ -254,10 +262,7 @@ mod tests {
         let m = expand(&root, "src/**/*.csproj");
         let incs: Vec<String> = m.iter().map(|g| g.include.clone()).collect();
         let s = paths::SEP;
-        assert_eq!(
-            incs,
-            vec![format!("src{s}x.csproj"), format!("src{s}a{s}b{s}y.csproj")]
-        );
+        assert_eq!(incs, vec![format!("src{s}x.csproj"), format!("src{s}a{s}b{s}y.csproj")]);
         assert_eq!(m[1].recursive_dir, format!("a{s}b{s}"));
 
         let ex = SpecMatcher::new(&root, "src/a/**");

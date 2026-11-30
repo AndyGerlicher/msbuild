@@ -51,7 +51,9 @@ fn multitargeting_and_transitive_references() {
     write(
         d.path(),
         "2.proj",
-        &format!(r#"<Project>{MULTITARGETING}<ItemGroup><ProjectReference Include="3.proj" /></ItemGroup><Target Name="Build" /></Project>"#),
+        &format!(
+            r#"<Project>{MULTITARGETING}<ItemGroup><ProjectReference Include="3.proj" /></ItemGroup><Target Name="Build" /></Project>"#
+        ),
     );
     write(d.path(), "3.proj", r#"<Project><Target Name="Build" /></Project>"#);
 
@@ -98,13 +100,14 @@ fn target_lists_follow_project_reference_targets_protocol() {
 #[test]
 fn circular_dependencies_are_reported() {
     let d = tempfile::tempdir().unwrap();
-    let p1 = write(d.path(), "1.proj", r#"<Project><ItemGroup><ProjectReference Include="2.proj" /></ItemGroup><Target Name="Build" /></Project>"#);
+    let p1 = write(
+        d.path(),
+        "1.proj",
+        r#"<Project><ItemGroup><ProjectReference Include="2.proj" /></ItemGroup><Target Name="Build" /></Project>"#,
+    );
     write(d.path(), "2.proj", r#"<Project><ItemGroup><ProjectReference Include="1.proj" /></ItemGroup><Target Name="Build" /></Project>"#);
 
-    let req = GraphRequest {
-        entry_points: vec![EntryPointRequest { project_path: p1, global_properties: None }],
-        ..Default::default()
-    };
+    let req = GraphRequest { entry_points: vec![EntryPointRequest { project_path: p1, global_properties: None }], ..Default::default() };
     let e = api::run(&req).err().expect("cycle should fail");
     assert_eq!(e.kind, ErrorKind::CircularDependency);
     assert!(e.message.contains("MSB4251"));
@@ -153,9 +156,54 @@ fn unsupported_constructs_are_reported_as_unsupported() {
         "1.proj",
         r#"<Project><PropertyGroup><X>$([System.Text.Encoding]::GetEncoding(1252))</X></PropertyGroup><Target Name="Build" /></Project>"#,
     );
-    let req = GraphRequest {
-        entry_points: vec![EntryPointRequest { project_path: p, global_properties: None }],
-        ..Default::default()
-    };
+    let req = GraphRequest { entry_points: vec![EntryPointRequest { project_path: p, global_properties: None }], ..Default::default() };
     assert_eq!(api::run(&req).err().unwrap().kind, ErrorKind::Unsupported);
+}
+
+#[test]
+fn sessions_answer_queries_on_retained_evaluations() {
+    use msbuild_static_graph::session::Session;
+
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "src/a.cs", "");
+    write(d.path(), "src/b.cs", "");
+    let p = write(
+        d.path(),
+        "1.proj",
+        r#"<Project DefaultTargets="Build" InitialTargets="Init">
+             <PropertyGroup><OutDir>bin\</OutDir></PropertyGroup>
+             <ItemDefinitionGroup><Compile><Kind>source</Kind></Compile></ItemDefinitionGroup>
+             <ItemGroup><Compile Include="src\*.cs" /></ItemGroup>
+             <Target Name="Init" />
+             <Target Name="Build" DependsOnTargets="Init">
+               <Copy SourceFiles="@(Compile)" DestinationFolder="$(OutDir)" Condition="'$(OutDir)' != ''" ContinueOnError="true" />
+             </Target>
+           </Project>"#,
+    );
+    let request = serde_json::json!({ "entryPoints": [{ "projectPath": p }] }).to_string();
+    let (session, response) = Session::create(&request, None);
+    let session = session.unwrap_or_else(|| panic!("{response}"));
+
+    let project: serde_json::Value = serde_json::from_str(&session.query(r#"{"op":"project","node":0}"#)).unwrap();
+    assert_eq!(project["properties"]["OutDir"], "bin\\");
+    assert_eq!(project["initialTargets"][0], "Init");
+    let build = project["targets"].as_array().unwrap().iter().find(|t| t["name"] == "Build").unwrap();
+    assert_eq!(build["dependsOnTargets"], "Init");
+    assert_eq!(build["tasks"][0]["name"], "Copy");
+    assert_eq!(build["tasks"][0]["parameters"]["DestinationFolder"], "$(OutDir)");
+    assert!(build["tasks"][0]["parameters"].get("ContinueOnError").is_none());
+
+    // Compile isn't needed for the graph; it is evaluated lazily on first query.
+    let items: serde_json::Value = serde_json::from_str(&session.query(r#"{"op":"items","node":0,"itemType":"Compile"}"#)).unwrap();
+    let items = items["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["metadata"]["Kind"], "source");
+
+    let expanded: serde_json::Value =
+        serde_json::from_str(&session.query(r#"{"op":"expand","node":0,"value":"$(OutDir)@(Compile->'%(Filename)')"}"#)).unwrap();
+    assert_eq!(expanded["value"], "bin\\a;b", "{expanded}");
+    let cond: serde_json::Value =
+        serde_json::from_str(&session.query(r#"{"op":"condition","node":0,"value":"'@(Compile)' != '' and '$(OutDir)' == 'bin\\'"}"#))
+            .unwrap();
+    assert_eq!(cond["value"], true);
 }

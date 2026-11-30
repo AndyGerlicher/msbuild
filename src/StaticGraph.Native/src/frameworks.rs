@@ -54,19 +54,11 @@ pub fn parse(tfm: &str) -> Option<Framework> {
         let mut version = [0; 4];
         for p in parts {
             let p = p.trim();
-            if let Some(v) = p
-                .strip_prefix("Version=")
-                .or_else(|| p.strip_prefix("version="))
-            {
+            if let Some(v) = p.strip_prefix("Version=").or_else(|| p.strip_prefix("version=")) {
                 version = parse_version_parts(v.trim_start_matches(['v', 'V']))?;
             }
         }
-        return Some(Framework {
-            identifier: id,
-            version,
-            platform: String::new(),
-            platform_version: [0; 4],
-        });
+        return Some(Framework { identifier: id, version, platform: String::new(), platform_version: [0; 4] });
     }
 
     let lower = tfm.to_ascii_lowercase();
@@ -75,9 +67,7 @@ pub fn parse(tfm: &str) -> Option<Framework> {
         None => (&lower[..], None),
     };
 
-    let alpha_end = main
-        .find(|c: char| c.is_ascii_digit() || c == '.')
-        .unwrap_or(main.len());
+    let alpha_end = main.find(|c: char| c.is_ascii_digit() || c == '.').unwrap_or(main.len());
     let (prefix, ver) = main.split_at(alpha_end);
     let (identifier, version) = match prefix {
         "net" => {
@@ -109,12 +99,7 @@ pub fn parse(tfm: &str) -> Option<Framework> {
         _ => (String::new(), [0; 4]),
     };
 
-    Some(Framework {
-        identifier: identifier.to_string(),
-        version,
-        platform,
-        platform_version,
-    })
+    Some(Framework { identifier: identifier.to_string(), version, platform, platform_version })
 }
 
 fn canonical_platform(p: &str) -> String {
@@ -134,11 +119,7 @@ fn canonical_platform(p: &str) -> String {
 pub fn format_version(v: &[u32; 4], min_parts: usize) -> String {
     let last_non_zero = v.iter().rposition(|&x| x != 0).map(|i| i + 1).unwrap_or(0);
     let n = last_non_zero.max(min_parts).min(4);
-    v[..n]
-        .iter()
-        .map(|x| x.to_string())
-        .collect::<Vec<_>>()
-        .join(".")
+    v[..n].iter().map(|x| x.to_string()).collect::<Vec<_>>().join(".")
 }
 
 fn ver_le(a: &[u32; 4], b: &[u32; 4]) -> bool {
@@ -148,9 +129,7 @@ fn ver_le(a: &[u32; 4], b: &[u32; 4]) -> bool {
 /// Rough port of NuGet's DefaultCompatibilityProvider for the common .NET families.
 pub fn is_compatible(target: &Framework, candidate: &Framework) -> bool {
     if !candidate.platform.is_empty() {
-        if !target.platform.eq_ignore_ascii_case(&candidate.platform)
-            || !ver_le(&candidate.platform_version, &target.platform_version)
-        {
+        if !target.platform.eq_ignore_ascii_case(&candidate.platform) || !ver_le(&candidate.platform_version, &target.platform_version) {
             return false;
         }
     }
@@ -187,18 +166,9 @@ mod tests {
         assert_eq!(f.platform, "Windows");
         assert_eq!(format_version(&f.platform_version, 2), "10.0.19041");
         let f = parse("net472").unwrap();
-        assert_eq!(
-            (f.identifier.as_str(), format_version(&f.version, 2)),
-            (".NETFramework", "4.7.2".to_string())
-        );
+        assert_eq!((f.identifier.as_str(), format_version(&f.version, 2)), (".NETFramework", "4.7.2".to_string()));
         assert_eq!(parse("netstandard2.0").unwrap().identifier, ".NETStandard");
-        assert!(is_compatible(
-            &parse("net8.0").unwrap(),
-            &parse("netstandard2.0").unwrap()
-        ));
-        assert!(!is_compatible(
-            &parse("net6.0").unwrap(),
-            &parse("net8.0").unwrap()
-        ));
+        assert!(is_compatible(&parse("net8.0").unwrap(), &parse("netstandard2.0").unwrap()));
+        assert!(!is_compatible(&parse("net6.0").unwrap(), &parse("net8.0").unwrap()));
     }
 }

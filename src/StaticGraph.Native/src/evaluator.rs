@@ -71,9 +71,7 @@ const PER_PROJECT_RESERVED: &[&str] = &[
 ];
 
 pub fn is_per_project_reserved(name: &str) -> bool {
-    PER_PROJECT_RESERVED
-        .iter()
-        .any(|r| r.eq_ignore_ascii_case(name))
+    PER_PROJECT_RESERVED.iter().any(|r| r.eq_ignore_ascii_case(name))
 }
 
 /// MSBuild property names must be valid XML element names; environment variables that aren't are skipped.
@@ -81,25 +79,12 @@ pub fn is_valid_property_name(name: &str) -> bool {
     let b = name.as_bytes();
     !b.is_empty()
         && (b[0].is_ascii_alphabetic() || b[0] == b'_')
-        && b.iter()
-            .all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-' || c == b'.')
+        && b.iter().all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-' || c == b'.')
 }
 
 impl Shared {
-    pub fn new(
-        sdk: SdkResolver,
-        fn_env: FnEnv,
-        base_normal: Vec<(String, String)>,
-        base_reserved: Vec<(String, String)>,
-    ) -> Self {
-        Shared {
-            sdk,
-            fn_env,
-            base_normal,
-            base_reserved,
-            xml_cache: Mutex::new(HashMap::new()),
-            stats: Stats::default(),
-        }
+    pub fn new(sdk: SdkResolver, fn_env: FnEnv, base_normal: Vec<(String, String)>, base_reserved: Vec<(String, String)>) -> Self {
+        Shared { sdk, fn_env, base_normal, base_reserved, xml_cache: Mutex::new(HashMap::new()), stats: Stats::default() }
     }
 
     pub fn load_xml(&self, path: &str) -> Result<Arc<ProjectFile>> {
@@ -126,19 +111,87 @@ pub struct EvaluatedProject {
     pub items: CiMap<Vec<Item>>,
     pub targets: HashSet<CiString>,
     pub default_targets: Vec<String>,
+    /// Full evaluation state, retained when requested (`ExtractSpec::retain`) so callers can query any property,
+    /// item type, target, or expression later.
+    pub state: Option<Arc<EvalState>>,
+}
+
+/// A target definition (last definition by name wins), with the file that defines it.
+pub struct TargetDef {
+    pub file: FileCtx,
+    pub el: Arc<Element>,
+}
+
+/// Owned evaluation state after passes 0-2, sufficient to evaluate any item type lazily and to expand expressions.
+pub struct EvalState {
+    pub props: PropTable,
+    pub project_dir: Arc<str>,
+    pub project_file: FileCtx,
+    item_ops: Vec<ItemOp>,
+    defs: CiMap<Arc<MetadataList>>,
+    ops_by_type: CiMap<Vec<usize>>,
+    /// Item lists by (lowercase type, number of that type's operations applied). An item operation only sees other
+    /// items as of its own position, so prefixes are deterministic and shared by all queries and nested references.
+    items_cache: Mutex<HashMap<(String, usize), Arc<Vec<Item>>>>,
+    /// Targets in definition order; later definitions of the same name replace earlier ones.
+    pub targets: Vec<(CiString, TargetDef)>,
+    pub import_paths: Vec<String>,
+    pub default_targets: Vec<String>,
+    pub initial_targets: Vec<String>,
+}
+
+impl std::fmt::Debug for EvalState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EvalState").field("project_file", &self.project_file.path).field("properties", &self.props.len()).finish()
+    }
+}
+
+impl EvalState {
+    /// Final items of a type (thread-safe, cached).
+    pub fn items(&self, env: &FnEnv, item_type: &str) -> Result<Arc<Vec<Item>>> {
+        ItemPass::new(self, env).items_until(item_type, usize::MAX)
+    }
+
+    /// `ProjectInstance.ExpandString`: properties and item lists, result unescaped.
+    pub fn expand_string(&self, env: &FnEnv, s: &str) -> Result<String> {
+        let pass = ItemPass::new(self, env);
+        let lookup = AtOp { pass: &pass, limit: usize::MAX };
+        let e = Expander {
+            props: &self.props,
+            file: &self.project_file,
+            project_dir: &self.project_dir,
+            items: Some(&lookup),
+            item: None,
+            env,
+        };
+        let expanded = e.expand_props(s)?;
+        let expanded = if expanded.contains("@(") { std::borrow::Cow::Owned(e.expand_items_to_string(&expanded)?) } else { expanded };
+        Ok(unescape(&expanded).into_owned())
+    }
+
+    /// `ProjectInstance.EvaluateCondition`: properties and item lists, relative to the project directory.
+    pub fn evaluate_condition(&self, env: &FnEnv, condition: &str) -> Result<bool> {
+        let pass = ItemPass::new(self, env);
+        let lookup = AtOp { pass: &pass, limit: usize::MAX };
+        let e = Expander {
+            props: &self.props,
+            file: &self.project_file,
+            project_dir: &self.project_dir,
+            items: Some(&lookup),
+            item: None,
+            env,
+        };
+        ConditionEvaluator { expander: &e, directory: &self.project_dir }.evaluate(condition)
+    }
 }
 
 impl EvaluatedProject {
     pub fn prop(&self, name: &str) -> &str {
-        ci_get(&self.properties, name)
-            .map(|s| s.as_str())
-            .unwrap_or("")
+        ci_get(&self.properties, name).map(|s| s.as_str()).unwrap_or("")
     }
 
     pub fn items(&self, item_type: &str) -> &[Item] {
-        ci_get(&self.items, item_type)
-            .map(|v| v.as_slice())
-            .unwrap_or(&[])
+        ci_get(&self.items, item_type).map(|v| v.as_slice()).unwrap_or(&[])
     }
 
     pub fn has_target(&self, name: &str) -> bool {
@@ -150,6 +203,8 @@ impl EvaluatedProject {
 pub struct ExtractSpec<'a> {
     pub properties: &'a [String],
     pub item_types: &'a [String],
+    /// Keep the full evaluation state (see `EvaluatedProject::state`).
+    pub retain: bool,
 }
 
 struct ItemOp {
@@ -168,17 +223,15 @@ struct Evaluator<'s> {
     item_ops: Vec<ItemOp>,
     item_def_groups: Vec<(FileCtx, Arc<Element>)>,
     targets: HashSet<CiString>,
+    target_defs: Vec<(CiString, TargetDef)>,
     first_target: Option<String>,
     default_targets_raw: Option<(String, FileCtx)>,
+    initial_targets_raw: Vec<(String, FileCtx)>,
+    import_paths: Vec<String>,
     import_stack: Vec<String>,
 }
 
-pub fn evaluate(
-    shared: &Shared,
-    project_path: &str,
-    global_props: &GlobalProps,
-    extract: &ExtractSpec,
-) -> Result<EvaluatedProject> {
+pub fn evaluate(shared: &Shared, project_path: &str, global_props: &GlobalProps, extract: &ExtractSpec) -> Result<EvaluatedProject> {
     shared.stats.evaluations.fetch_add(1, Ordering::Relaxed);
     let project_path = paths::full_path(&cwd(), project_path);
     let pf = shared.load_xml(&project_path)?;
@@ -193,8 +246,11 @@ pub fn evaluate(
         item_ops: Vec::new(),
         item_def_groups: Vec::new(),
         targets: HashSet::new(),
+        target_defs: Vec::new(),
         first_target: None,
         default_targets_raw: None,
+        initial_targets_raw: Vec::new(),
+        import_paths: Vec::new(),
         import_stack: Vec::new(),
     };
 
@@ -212,29 +268,12 @@ pub fn evaluate(
     let root_len = paths::path_root(dir_str).len();
     let reserved = [
         ("MSBuildProjectDirectory", dir_str.to_string()),
-        (
-            "MSBuildProjectDirectoryNoRoot",
-            dir_str[root_len.min(dir_str.len())..]
-                .trim_start_matches(paths::is_sep)
-                .to_string(),
-        ),
-        (
-            "MSBuildProjectFile",
-            paths::file_name(&project_path).to_string(),
-        ),
-        (
-            "MSBuildProjectExtension",
-            paths::extension(&project_path).to_string(),
-        ),
+        ("MSBuildProjectDirectoryNoRoot", dir_str[root_len.min(dir_str.len())..].trim_start_matches(paths::is_sep).to_string()),
+        ("MSBuildProjectFile", paths::file_name(&project_path).to_string()),
+        ("MSBuildProjectExtension", paths::extension(&project_path).to_string()),
         ("MSBuildProjectFullPath", project_path.clone()),
-        (
-            "MSBuildProjectName",
-            paths::file_name_without_extension(&project_path).to_string(),
-        ),
-        (
-            "MSBuildProjectDefaultTargets",
-            pf.root.attr("DefaultTargets").unwrap_or("").to_string(),
-        ),
+        ("MSBuildProjectName", paths::file_name_without_extension(&project_path).to_string()),
+        ("MSBuildProjectDefaultTargets", pf.root.attr("DefaultTargets").unwrap_or("").to_string()),
     ];
     for (k, v) in reserved {
         ev.props.set(k, escape(&v).into_owned(), PropKind::Reserved);
@@ -250,15 +289,12 @@ pub fn evaluate(
     let t1 = std::time::Instant::now();
     ev.imported.insert(paths::path_key(&project_path));
     let file = FileCtx::new(&project_path);
-    ev.eval_project_file(&pf, &file)
-        .map_err(|e| e.in_file(&project_path))?;
+    ev.eval_project_file(&pf, &file).map_err(|e| e.in_file(&project_path))?;
     add_elapsed(&shared.stats.pass1_us, t1);
 
     // ---- pass 2
     let t2 = std::time::Instant::now();
-    let defs = ev
-        .eval_item_definitions()
-        .map_err(|e| e.in_file(&project_path))?;
+    let defs = ev.eval_item_definitions().map_err(|e| e.in_file(&project_path))?;
     add_elapsed(&shared.stats.pass2_us, t2);
 
     // ---- extract properties (graph-required + requested + dynamically named inner build properties)
@@ -273,39 +309,50 @@ pub fn evaluate(
         }
     }
     for n in names {
-        let v = ev
-            .props
-            .get(&n)
-            .map(|p| unescape(&p.value).into_owned())
-            .unwrap_or_default();
+        let v = ev.props.get(&n).map(|p| unescape(&p.value).into_owned()).unwrap_or_default();
         properties.insert(CiString::new(&n), v);
     }
 
-    // ---- default targets
+    // ---- default / initial targets
+    let expand_targets = |raw: &str, f: &FileCtx, ev: &Evaluator| -> Result<Vec<String>> {
+        let e = ev.expander(f, None);
+        let s = e.expand_props(raw).map_err(|e| e.in_file(&project_path))?;
+        Ok(unescape(&s).split(';').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect())
+    };
     let default_targets = match &ev.default_targets_raw {
-        Some((raw, f)) => {
-            let e = ev.expander(f, None);
-            let s = e.expand_props(raw).map_err(|e| e.in_file(&project_path))?;
-            unescape(&s)
-                .split(';')
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
-                .collect()
-        }
+        Some((raw, f)) => expand_targets(raw, f, &ev)?,
         None => ev.first_target.iter().cloned().collect(),
     };
+    let mut initial_targets = Vec::new();
+    for (raw, f) in &ev.initial_targets_raw {
+        initial_targets.extend(expand_targets(raw, f, &ev)?);
+    }
 
     // ---- pass 3 (lazy)
     let t3 = std::time::Instant::now();
-    let pass = ItemPass::new(&ev, defs);
+    let mut ops_by_type: CiMap<Vec<usize>> = HashMap::new();
+    for (i, op) in ev.item_ops.iter().enumerate() {
+        ops_by_type.entry(CiString::new(&op.el.name)).or_default().push(i);
+    }
+    let targets = std::mem::take(&mut ev.targets);
+    let state = EvalState {
+        props: std::mem::take(&mut ev.props),
+        project_dir: project_dir.clone(),
+        project_file: file,
+        item_ops: std::mem::take(&mut ev.item_ops),
+        defs,
+        ops_by_type,
+        items_cache: Mutex::new(HashMap::new()),
+        targets: std::mem::take(&mut ev.target_defs),
+        import_paths: std::mem::take(&mut ev.import_paths),
+        default_targets: default_targets.clone(),
+        initial_targets,
+    };
     let mut items: CiMap<Vec<Item>> = HashMap::new();
     for t in extract.item_types {
-        let list = pass
-            .items_until(t, usize::MAX)
-            .map_err(|e| e.in_file(&project_path))?;
+        let list = state.items(&shared.fn_env, t).map_err(|e| e.in_file(&project_path))?;
         items.insert(CiString::new(t), (*list).clone());
     }
-    drop(pass);
     add_elapsed(&shared.stats.items_us, t3);
 
     Ok(EvaluatedProject {
@@ -313,31 +360,19 @@ pub fn evaluate(
         global_props: global_props.clone(),
         properties,
         items,
-        targets: std::mem::take(&mut ev.targets),
+        targets,
         default_targets,
+        state: if extract.retain { Some(Arc::new(state)) } else { None },
     })
 }
 
 fn cwd() -> String {
-    std::env::current_dir()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default()
+    std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 impl<'s> Evaluator<'s> {
-    fn expander<'a>(
-        &'a self,
-        file: &'a FileCtx,
-        items: Option<&'a dyn ItemLookup>,
-    ) -> Expander<'a> {
-        Expander {
-            props: &self.props,
-            file,
-            project_dir: &self.project_dir,
-            items,
-            item: None,
-            env: &self.shared.fn_env,
-        }
+    fn expander<'a>(&'a self, file: &'a FileCtx, items: Option<&'a dyn ItemLookup>) -> Expander<'a> {
+        Expander { props: &self.props, file, project_dir: &self.project_dir, items, item: None, env: &self.shared.fn_env }
     }
 
     fn condition(&self, el: &Element, file: &FileCtx, dir: &str) -> Result<bool> {
@@ -346,12 +381,7 @@ impl<'s> Evaluator<'s> {
             return Ok(true);
         }
         let e = self.expander(file, None);
-        ConditionEvaluator {
-            expander: &e,
-            directory: dir,
-        }
-        .evaluate(c)
-        .map_err(|err| err.in_file(&file.path))
+        ConditionEvaluator { expander: &e, directory: dir }.evaluate(c).map_err(|err| err.in_file(&file.path))
     }
 
     fn eval_project_file(&mut self, pf: &Arc<ProjectFile>, file: &FileCtx) -> Result<()> {
@@ -362,11 +392,11 @@ impl<'s> Evaluator<'s> {
                 self.default_targets_raw = Some((dt.to_string(), file.clone()));
             }
         }
+        if let Some(it) = root.attr("InitialTargets").filter(|d| !d.trim().is_empty()) {
+            self.initial_targets_raw.push((it.to_string(), file.clone()));
+        }
 
-        let mut sdks: Vec<SdkReference> = root
-            .attr("Sdk")
-            .map(SdkReference::parse_list)
-            .unwrap_or_default();
+        let mut sdks: Vec<SdkReference> = root.attr("Sdk").map(SdkReference::parse_list).unwrap_or_default();
         for c in root.children.iter().filter(|c| &*c.name == "Sdk") {
             sdks.push(SdkReference {
                 name: c.attr("Name").unwrap_or("").to_string(),
@@ -403,11 +433,7 @@ impl<'s> Evaluator<'s> {
                 if self.condition(el, file, &file.dir)? {
                     for i in &el.children {
                         if &*i.name != "Import" {
-                            return Err(EvalError::invalid(format!(
-                                "<{}> is not allowed in <ImportGroup>",
-                                i.name
-                            ))
-                            .in_file(&file.path));
+                            return Err(EvalError::invalid(format!("<{}> is not allowed in <ImportGroup>", i.name)).in_file(&file.path));
                         }
                         self.eval_import(i, file)?;
                     }
@@ -421,14 +447,18 @@ impl<'s> Evaluator<'s> {
                         self.first_target = Some(n.to_string());
                     }
                     self.targets.insert(CiString::new(n));
+                    let key = CiString::new(n);
+                    let def = TargetDef { file: file.clone(), el: el.clone() };
+                    match self.target_defs.iter_mut().find(|(k, _)| *k == key) {
+                        Some(existing) => existing.1 = def,
+                        None => self.target_defs.push((key, def)),
+                    }
                 }
             }
             "UsingTask" | "ProjectExtensions" | "Sdk" => {}
             other => {
-                return Err(EvalError::invalid(format!(
-                    "The element <{other}> is unrecognized, or not supported in this context."
-                ))
-                .in_file(&file.path))
+                return Err(EvalError::invalid(format!("The element <{other}> is unrecognized, or not supported in this context."))
+                    .in_file(&file.path))
             }
         }
         Ok(())
@@ -437,12 +467,7 @@ impl<'s> Evaluator<'s> {
     fn record_item_group(&mut self, group: &Arc<Element>, file: &FileCtx) {
         let start = self.item_ops.len();
         for item in &group.children {
-            self.item_ops.push(ItemOp {
-                file: file.clone(),
-                group: group.clone(),
-                group_start: start,
-                el: item.clone(),
-            });
+            self.item_ops.push(ItemOp { file: file.clone(), group: group.clone(), group_start: start, el: item.clone() });
         }
     }
 
@@ -451,22 +476,14 @@ impl<'s> Evaluator<'s> {
             let take = match &*branch.name {
                 "When" => self.condition(branch, file, &self.project_dir.clone())?,
                 "Otherwise" => true,
-                other => {
-                    return Err(
-                        EvalError::invalid(format!("<{other}> is not allowed in <Choose>"))
-                            .in_file(&file.path),
-                    )
-                }
+                other => return Err(EvalError::invalid(format!("<{other}> is not allowed in <Choose>")).in_file(&file.path)),
             };
             if take {
                 for c in &branch.children {
                     match &*c.name {
                         "PropertyGroup" | "ItemGroup" | "Choose" => self.eval_element(c, file)?,
                         other => {
-                            return Err(EvalError::invalid(format!(
-                                "<{other}> is not allowed in <When>/<Otherwise>"
-                            ))
-                            .in_file(&file.path))
+                            return Err(EvalError::invalid(format!("<{other}> is not allowed in <When>/<Otherwise>")).in_file(&file.path))
                         }
                     }
                 }
@@ -483,26 +500,20 @@ impl<'s> Evaluator<'s> {
         }
         let value = {
             let e = self.expander(file, None);
-            e.expand_all(&el.value)
-                .map_err(|err| err.in_file(&file.path))?
-                .into_owned()
+            e.expand_all(&el.value).map_err(|err| err.in_file(&file.path))?.into_owned()
         };
         self.set_property(&el.name, value, file)
     }
 
     fn set_property(&mut self, name: &str, value: String, file: &FileCtx) -> Result<()> {
         if is_per_project_reserved(name) {
-            return Err(EvalError::invalid(format!(
-                "The \"{name}\" property is reserved, and cannot be modified."
-            ))
-            .in_file(&file.path));
+            return Err(EvalError::invalid(format!("The \"{name}\" property is reserved, and cannot be modified.")).in_file(&file.path));
         }
         match self.props.get(name).map(|p| p.kind) {
             Some(PropKind::Global) if !self.treat_as_local.contains(&lower(name)) => Ok(()),
-            Some(PropKind::Reserved) => Err(EvalError::invalid(format!(
-                "The \"{name}\" property is reserved, and cannot be modified."
-            ))
-            .in_file(&file.path)),
+            Some(PropKind::Reserved) => {
+                Err(EvalError::invalid(format!("The \"{name}\" property is reserved, and cannot be modified.")).in_file(&file.path))
+            }
             _ => {
                 self.props.set(name, value, PropKind::Normal);
                 Ok(())
@@ -510,27 +521,15 @@ impl<'s> Evaluator<'s> {
         }
     }
 
-    fn import_from_sdk(
-        &mut self,
-        sdk: &SdkReference,
-        file_name: &str,
-        from: &FileCtx,
-    ) -> Result<()> {
-        let SdkResolution::Dirs(dirs) = self
-            .shared
-            .sdk
-            .resolve(sdk, &self.project_dir)
-            .map_err(|e| e.in_file(&from.path))?;
+    fn import_from_sdk(&mut self, sdk: &SdkReference, file_name: &str, from: &FileCtx) -> Result<()> {
+        let SdkResolution::Dirs(dirs) = self.shared.sdk.resolve(sdk, &self.project_dir).map_err(|e| e.in_file(&from.path))?;
         for d in &dirs {
             let path = paths::combine(d, file_name);
             if !paths::file_exists(&path) {
                 if dirs.len() > 1 {
                     continue;
                 }
-                return Err(EvalError::invalid(format!(
-                    "The imported project \"{path}\" was not found."
-                ))
-                .in_file(&from.path));
+                return Err(EvalError::invalid(format!("The imported project \"{path}\" was not found.")).in_file(&from.path));
             }
             self.import_file(&path)?;
         }
@@ -541,20 +540,15 @@ impl<'s> Evaluator<'s> {
         if !self.condition(el, file, &file.dir)? {
             return Ok(());
         }
-        let project = el.attr("Project").ok_or_else(|| {
-            EvalError::invalid("<Import> is missing the Project attribute").in_file(&file.path)
-        })?;
+        let project =
+            el.attr("Project").ok_or_else(|| EvalError::invalid("<Import> is missing the Project attribute").in_file(&file.path))?;
         let expanded = {
             let e = self.expander(file, None);
-            e.expand_props(project)
-                .map_err(|err| err.in_file(&file.path))?
-                .into_owned()
+            e.expand_props(project).map_err(|err| err.in_file(&file.path))?.into_owned()
         };
         if expanded.trim().is_empty() {
-            return Err(EvalError::invalid(format!(
-                "The value \"{project}\" of the Project attribute in <Import> evaluates to empty."
-            ))
-            .in_file(&file.path));
+            return Err(EvalError::invalid(format!("The value \"{project}\" of the Project attribute in <Import> evaluates to empty."))
+                .in_file(&file.path));
         }
 
         let base_dirs: Vec<String> = match el.attr("Sdk") {
@@ -566,11 +560,7 @@ impl<'s> Evaluator<'s> {
                 if sdk.min_version.is_none() {
                     sdk.min_version = el.attr("MinimumVersion").map(|s| s.to_string());
                 }
-                let SdkResolution::Dirs(d) = self
-                    .shared
-                    .sdk
-                    .resolve(&sdk, &self.project_dir)
-                    .map_err(|e| e.in_file(&file.path))?;
+                let SdkResolution::Dirs(d) = self.shared.sdk.resolve(&sdk, &self.project_dir).map_err(|e| e.in_file(&file.path))?;
                 d
             }
             None => vec![file.dir.to_string()],
@@ -578,18 +568,12 @@ impl<'s> Evaluator<'s> {
         let skip_missing = base_dirs.len() > 1;
 
         for base_dir in &base_dirs {
-            for part in expanded
-                .split(';')
-                .map(|p| p.trim())
-                .filter(|p| !p.is_empty())
-            {
+            for part in expanded.split(';').map(|p| p.trim()).filter(|p| !p.is_empty()) {
                 let wildcard = has_wildcards(part);
                 let unescaped = unescape(part).into_owned();
                 if wildcard {
-                    let mut matches: Vec<String> = glob::expand(base_dir, &unescaped)
-                        .into_iter()
-                        .map(|g| paths::full_path(base_dir, &g.include))
-                        .collect();
+                    let mut matches: Vec<String> =
+                        glob::expand(base_dir, &unescaped).into_iter().map(|g| paths::full_path(base_dir, &g.include)).collect();
                     matches.sort_by_key(|p| lower(p));
                     for m in matches {
                         self.import_file(&m)?;
@@ -617,6 +601,7 @@ impl<'s> Evaluator<'s> {
             return Ok(());
         }
         self.shared.stats.imports.fetch_add(1, Ordering::Relaxed);
+        self.import_paths.push(path.to_string());
         let pf = self.shared.load_xml(path)?;
         let file = FileCtx::new(&pf.path);
         self.import_stack.push(key);
@@ -638,31 +623,15 @@ impl<'s> Evaluator<'s> {
                 let ty: &str = &item_el.name;
                 let current = defs.entry(CiString::new(ty)).or_default();
                 for (name, value, cond) in metadata_of(item_el) {
-                    let tmp = Item {
-                        metadata: current.clone(),
-                        ..Item::new(
-                            String::new(),
-                            file.path.clone(),
-                            self.project_dir.clone(),
-                            None,
-                        )
-                    };
+                    let tmp =
+                        Item { metadata: current.clone(), ..Item::new(String::new(), file.path.clone(), self.project_dir.clone(), None) };
                     let e = self.expander(file, None);
                     let e = e.with_item(ty, &tmp);
-                    if !cond.trim().is_empty()
-                        && !(ConditionEvaluator {
-                            expander: &e,
-                            directory: &self.project_dir,
-                        })
-                        .evaluate(cond)?
-                    {
+                    if !cond.trim().is_empty() && !(ConditionEvaluator { expander: &e, directory: &self.project_dir }).evaluate(cond)? {
                         continue;
                     }
                     let v = e.expand_all(value)?.into_owned();
-                    if let Some(entry) = current
-                        .iter_mut()
-                        .find(|(n, _)| crate::ci::eq_ignore_case(n, name))
-                    {
+                    if let Some(entry) = current.iter_mut().find(|(n, _)| crate::ci::eq_ignore_case(n, name)) {
                         entry.1 = v;
                     } else {
                         current.push((name.into(), v));
@@ -690,12 +659,8 @@ const ITEM_RESERVED_ATTRS: &[&str] = &[
 
 /// (name, value, condition) for metadata expressed as attributes and child elements, in order.
 fn metadata_of(el: &Element) -> Vec<(&str, &str, &str)> {
-    let mut v: Vec<(&str, &str, &str)> = el
-        .attrs
-        .iter()
-        .filter(|(n, _)| !ITEM_RESERVED_ATTRS.contains(&&**n))
-        .map(|(n, val)| (&**n, &**val, ""))
-        .collect();
+    let mut v: Vec<(&str, &str, &str)> =
+        el.attrs.iter().filter(|(n, _)| !ITEM_RESERVED_ATTRS.contains(&&**n)).map(|(n, val)| (&**n, &**val, "")).collect();
     for c in &el.children {
         v.push((&c.name, c.value.as_str(), c.condition()));
     }
@@ -704,20 +669,18 @@ fn metadata_of(el: &Element) -> Vec<(&str, &str, &str)> {
 
 // ------------------------------------------------------------------------------------------------ pass 3
 
-struct ItemPass<'e, 's> {
-    ev: &'e Evaluator<'s>,
-    defs: CiMap<Arc<MetadataList>>,
-    ops_by_type: CiMap<Vec<usize>>,
-    final_cache: RefCell<CiMap<Arc<Vec<Item>>>>,
+struct ItemPass<'e> {
+    st: &'e EvalState,
+    env: &'e FnEnv,
     group_cache: RefCell<HashMap<usize, bool>>,
 }
 
-struct AtOp<'p, 'e, 's> {
-    pass: &'p ItemPass<'e, 's>,
+struct AtOp<'p, 'e> {
+    pass: &'p ItemPass<'e>,
     limit: usize,
 }
 
-impl ItemLookup for AtOp<'_, '_, '_> {
+impl ItemLookup for AtOp<'_, '_> {
     fn items_of(&self, item_type: &str) -> Result<Arc<Vec<Item>>> {
         self.pass.items_until(item_type, self.limit)
     }
@@ -725,11 +688,7 @@ impl ItemLookup for AtOp<'_, '_, '_> {
 
 /// Splits an (escaped, property-expanded) include into fragments, keeping `@(...)` expressions intact.
 fn split_fragments(s: &str) -> Vec<&str> {
-    split_top_level(s, b';')
-        .into_iter()
-        .map(|f| f.trim())
-        .filter(|f| !f.is_empty())
-        .collect()
+    split_top_level(s, b';').into_iter().map(|f| f.trim()).filter(|f| !f.is_empty()).collect()
 }
 
 fn whole_item_expression(frag: &str) -> Option<&str> {
@@ -742,53 +701,41 @@ fn whole_item_expression(frag: &str) -> Option<&str> {
     None
 }
 
-impl<'e, 's> ItemPass<'e, 's> {
-    fn new(ev: &'e Evaluator<'s>, defs: CiMap<Arc<MetadataList>>) -> Self {
-        let mut ops_by_type: CiMap<Vec<usize>> = HashMap::new();
-        for (i, op) in ev.item_ops.iter().enumerate() {
-            ops_by_type
-                .entry(CiString::new(&op.el.name))
-                .or_default()
-                .push(i);
-        }
-        ItemPass {
-            ev,
-            defs,
-            ops_by_type,
-            final_cache: RefCell::new(HashMap::new()),
-            group_cache: RefCell::new(HashMap::new()),
-        }
+impl<'e> ItemPass<'e> {
+    fn new(st: &'e EvalState, env: &'e FnEnv) -> Self {
+        ItemPass { st, env, group_cache: RefCell::new(HashMap::new()) }
     }
 
     fn items_until(&self, item_type: &str, limit: usize) -> Result<Arc<Vec<Item>>> {
-        if limit == usize::MAX {
-            if let Some(v) = ci_get(&self.final_cache.borrow(), item_type) {
+        let ops: &[usize] = ci_get(&self.st.ops_by_type, item_type).map(|v| v.as_slice()).unwrap_or(&[]);
+        let n = ops.partition_point(|&i| i < limit);
+        if n == 0 {
+            return Ok(Arc::default());
+        }
+        let ty = crate::ci::lower(item_type);
+        let (mut list, start) = {
+            let cache = self.st.items_cache.lock().unwrap();
+            if let Some(v) = cache.get(&(ty.clone(), n)) {
                 return Ok(v.clone());
             }
-        }
-        let mut list: Vec<Item> = Vec::new();
-        if let Some(ops) = ci_get(&self.ops_by_type, item_type) {
-            for &i in ops.iter().take_while(|&&i| i < limit) {
-                self.apply_op(i, &mut list)?;
-            }
+            (1..n).rev().find_map(|m| cache.get(&(ty.clone(), m)).map(|v| ((**v).clone(), m))).unwrap_or_default()
+        };
+        for &i in &ops[start..n] {
+            self.apply_op(i, &mut list)?;
         }
         let list = Arc::new(list);
-        if limit == usize::MAX {
-            self.final_cache
-                .borrow_mut()
-                .insert(CiString::new(item_type), list.clone());
-        }
+        self.st.items_cache.lock().unwrap().insert((ty, n), list.clone());
         Ok(list)
     }
 
-    fn expander<'a>(&'a self, op: &'a ItemOp, lookup: &'a AtOp<'a, 'e, 's>) -> Expander<'a> {
+    fn expander<'a>(&'a self, op: &'a ItemOp, lookup: &'a AtOp<'a, 'e>) -> Expander<'a> {
         Expander {
-            props: &self.ev.props,
+            props: &self.st.props,
             file: &op.file,
-            project_dir: &self.ev.project_dir,
+            project_dir: &self.st.project_dir,
             items: Some(lookup),
             item: None,
-            env: &self.ev.shared.fn_env,
+            env: &self.env,
         }
     }
 
@@ -799,16 +746,9 @@ impl<'e, 's> ItemPass<'e, 's> {
         if let Some(&v) = self.group_cache.borrow().get(&op.group_start) {
             return Ok(v);
         }
-        let lookup = AtOp {
-            pass: self,
-            limit: op.group_start,
-        };
+        let lookup = AtOp { pass: self, limit: op.group_start };
         let e = self.expander(op, &lookup);
-        let v = ConditionEvaluator {
-            expander: &e,
-            directory: &self.ev.project_dir,
-        }
-        .evaluate(op.group.condition())?;
+        let v = ConditionEvaluator { expander: &e, directory: &self.st.project_dir }.evaluate(op.group.condition())?;
         self.group_cache.borrow_mut().insert(op.group_start, v);
         Ok(v)
     }
@@ -820,25 +760,22 @@ impl<'e, 's> ItemPass<'e, 's> {
             if let Some(body) = whole_item_expression(frag) {
                 let (vals, _) = e.eval_item_expression(body)?;
                 for v in vals {
-                    out.push(SpecMatcher::new(&self.ev.project_dir, &unescape(&v.value)));
+                    out.push(SpecMatcher::new(&self.st.project_dir, &unescape(&v.value)));
                 }
             } else {
-                out.push(SpecMatcher::new(&self.ev.project_dir, &unescape(frag)));
+                out.push(SpecMatcher::new(&self.st.project_dir, &unescape(frag)));
             }
         }
         Ok(out)
     }
 
     fn apply_op(&self, i: usize, list: &mut Vec<Item>) -> Result<()> {
-        let op = &self.ev.item_ops[i];
+        let op = &self.st.item_ops[i];
         let el = &op.el;
         let ty: &str = &el.name;
-        let lookup = AtOp {
-            pass: self,
-            limit: i,
-        };
+        let lookup = AtOp { pass: self, limit: i };
         let e = self.expander(op, &lookup);
-        let project_dir = &self.ev.project_dir;
+        let project_dir = &self.st.project_dir;
         let wrap = |err: EvalError| err.in_file(&op.file.path);
 
         if !self.group_condition(op).map_err(wrap)? {
@@ -846,91 +783,79 @@ impl<'e, 's> ItemPass<'e, 's> {
         }
         let cond = el.condition();
         let per_item_condition = cond.contains("%(");
-        if !per_item_condition
-            && !(ConditionEvaluator {
-                expander: &e,
-                directory: project_dir,
-            })
-            .evaluate(cond)
-            .map_err(wrap)?
-        {
+        if !per_item_condition && !(ConditionEvaluator { expander: &e, directory: project_dir }).evaluate(cond).map_err(wrap)? {
             return Ok(());
         }
 
         if let Some(include) = el.attr("Include") {
             if per_item_condition {
-                return Err(wrap(EvalError::invalid(format!("Item metadata references are not allowed in the condition of <{ty} Include=...> outside targets"))));
+                return Err(wrap(EvalError::invalid(format!(
+                    "Item metadata references are not allowed in the condition of <{ty} Include=...> outside targets"
+                ))));
             }
-            let defaults = ci_get(&self.defs, ty).cloned();
+            let defaults = ci_get(&self.st.defs, ty).cloned();
             let expanded = e.expand_props(include).map_err(wrap)?;
+
+            // Excludes are computed up front so that globs never walk into fully excluded directories.
+            let (excludes, prune) = match el.attr("Exclude") {
+                Some(exclude) => {
+                    let expanded_exclude = e.expand_props(exclude).map_err(wrap)?;
+                    let prune: Vec<SpecMatcher> = split_fragments(&expanded_exclude)
+                        .into_iter()
+                        .filter(|f| whole_item_expression(f).is_none())
+                        .filter_map(|f| SpecMatcher::dir_prefix(project_dir, &unescape(f)))
+                        .collect();
+                    (self.matchers(&e, exclude).map_err(wrap)?, prune)
+                }
+                None => (Vec::new(), Vec::new()),
+            };
+
             let mut new_items: Vec<Item> = Vec::new();
             for frag in split_fragments(&expanded) {
                 if let Some(body) = whole_item_expression(frag) {
                     let (vals, _) = e.eval_item_expression(body).map_err(wrap)?;
                     for v in vals {
-                        let mut it = Item::new(
-                            v.value,
-                            op.file.path.clone(),
-                            project_dir.clone(),
-                            defaults.clone(),
-                        );
+                        let mut it = Item::new(v.value, op.file.path.clone(), project_dir.clone(), defaults.clone());
                         if let Some(src) = v.source {
-                            let mut md: MetadataList = src
-                                .defaults
-                                .as_ref()
-                                .map(|d| (**d).clone())
-                                .unwrap_or_default();
+                            let mut md: MetadataList = src.defaults.as_ref().map(|d| (**d).clone()).unwrap_or_default();
                             for (n, val) in &src.metadata {
                                 md.retain(|(x, _)| !crate::ci::eq_ignore_case(x, n));
                                 md.push((n.clone(), val.clone()));
                             }
                             it.metadata = md;
+                            // Built-in RecursiveDir travels with items copied from other items.
+                            it.recursive_dir = src.recursive_dir.clone();
                         }
                         new_items.push(it);
                     }
                 } else if has_wildcards(frag) {
-                    for g in glob::expand(project_dir, &unescape(frag)) {
-                        let mut it = Item::new(
-                            escape(&g.include).into_owned(),
-                            op.file.path.clone(),
-                            project_dir.clone(),
-                            defaults.clone(),
-                        );
+                    for g in glob::expand_pruned(project_dir, &unescape(frag), &prune) {
+                        let mut it =
+                            Item::new(escape(&g.include).into_owned(), op.file.path.clone(), project_dir.clone(), defaults.clone());
                         it.recursive_dir = Some(g.recursive_dir);
                         new_items.push(it);
                     }
                 } else {
-                    new_items.push(Item::new(
-                        frag.to_string(),
-                        op.file.path.clone(),
-                        project_dir.clone(),
-                        defaults.clone(),
-                    ));
+                    new_items.push(Item::new(frag.to_string(), op.file.path.clone(), project_dir.clone(), defaults.clone()));
                 }
             }
 
-            if let Some(exclude) = el.attr("Exclude") {
-                let ms = self.matchers(&e, exclude).map_err(wrap)?;
-                if !ms.is_empty() {
-                    new_items.retain(|it| {
-                        let full = it.full_path();
-                        let key = paths::path_key(&full);
-                        !ms.iter().any(|m| m.matches(&full, &key))
-                    });
-                }
+            if !excludes.is_empty() {
+                new_items.retain(|it| {
+                    let full = it.full_path();
+                    let key = paths::path_key(&full);
+                    !excludes.iter().any(|m| m.matches(&full, &key))
+                });
             }
 
-            self.apply_metadata(&e, ty, el, &mut new_items)
-                .map_err(wrap)?;
+            self.apply_metadata(&e, ty, el, &mut new_items).map_err(wrap)?;
             list.extend(new_items);
             return Ok(());
         }
 
         if let Some(remove) = el.attr("Remove") {
             if el.has_attr("MatchOnMetadata") {
-                return Err(wrap(EvalError::unsupported(
-                    "Item Remove with MatchOnMetadata is not supported by the native evaluator",
-                )));
+                return Err(wrap(EvalError::unsupported("Item Remove with MatchOnMetadata is not supported by the native evaluator")));
             }
             let ms = self.matchers(&e, remove).map_err(wrap)?;
             list.retain(|it| {
@@ -950,13 +875,7 @@ impl<'e, 's> ItemPass<'e, 's> {
                 if ms.iter().any(|m| m.matches(&full, &key)) {
                     if per_item_condition {
                         let ie = e.with_item(ty, it);
-                        if !(ConditionEvaluator {
-                            expander: &ie,
-                            directory: project_dir,
-                        })
-                        .evaluate(cond)
-                        .map_err(wrap)?
-                        {
+                        if !(ConditionEvaluator { expander: &ie, directory: project_dir }).evaluate(cond).map_err(wrap)? {
                             continue;
                         }
                     }
@@ -974,28 +893,14 @@ impl<'e, 's> ItemPass<'e, 's> {
             return Ok(());
         }
 
-        Err(wrap(EvalError::invalid(format!(
-            "The <{ty}> item element requires an Include, Remove or Update attribute."
-        ))))
+        Err(wrap(EvalError::invalid(format!("The <{ty}> item element requires an Include, Remove or Update attribute."))))
     }
 
-    fn apply_metadata(
-        &self,
-        e: &Expander,
-        ty: &str,
-        el: &Element,
-        items: &mut [Item],
-    ) -> Result<()> {
+    fn apply_metadata(&self, e: &Expander, ty: &str, el: &Element, items: &mut [Item]) -> Result<()> {
         for (name, value, cond) in metadata_of(el) {
             let per_item = value.contains("%(") || value.contains("@(") || cond.contains("%(");
             if !per_item {
-                if !cond.trim().is_empty()
-                    && !(ConditionEvaluator {
-                        expander: e,
-                        directory: &self.ev.project_dir,
-                    })
-                    .evaluate(cond)?
-                {
+                if !cond.trim().is_empty() && !(ConditionEvaluator { expander: e, directory: &self.st.project_dir }).evaluate(cond)? {
                     continue;
                 }
                 let v = e.expand_all(value)?.into_owned();
@@ -1007,13 +912,7 @@ impl<'e, 's> ItemPass<'e, 's> {
             for it in items.iter_mut() {
                 let v = {
                     let ie = e.with_item(ty, it);
-                    if !cond.trim().is_empty()
-                        && !(ConditionEvaluator {
-                            expander: &ie,
-                            directory: &self.ev.project_dir,
-                        })
-                        .evaluate(cond)?
-                    {
+                    if !cond.trim().is_empty() && !(ConditionEvaluator { expander: &ie, directory: &self.st.project_dir }).evaluate(cond)? {
                         continue;
                     }
                     ie.expand_all(value)?.into_owned()

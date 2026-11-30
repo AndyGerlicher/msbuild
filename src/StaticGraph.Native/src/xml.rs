@@ -18,10 +18,7 @@ pub struct Element {
 
 impl Element {
     pub fn attr(&self, name: &str) -> Option<&str> {
-        self.attrs
-            .iter()
-            .find(|(n, _)| &**n == name)
-            .map(|(_, v)| &**v)
+        self.attrs.iter().find(|(n, _)| &**n == name).map(|(_, v)| &**v)
     }
 
     pub fn has_attr(&self, name: &str) -> bool {
@@ -43,23 +40,15 @@ pub struct ProjectFile {
 
 fn decode(bytes: Vec<u8>, path: &str) -> Result<String> {
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        return String::from_utf8(bytes[3..].to_vec())
-            .map_err(|e| EvalError::invalid(format!("Invalid UTF-8: {e}")).in_file(path));
+        return String::from_utf8(bytes[3..].to_vec()).map_err(|e| EvalError::invalid(format!("Invalid UTF-8: {e}")).in_file(path));
     }
     if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
         let le = bytes[0] == 0xFF;
         let units: Vec<u16> = bytes[2..]
             .chunks_exact(2)
-            .map(|c| {
-                if le {
-                    u16::from_le_bytes([c[0], c[1]])
-                } else {
-                    u16::from_be_bytes([c[0], c[1]])
-                }
-            })
+            .map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) })
             .collect();
-        return String::from_utf16(&units)
-            .map_err(|e| EvalError::invalid(format!("Invalid UTF-16: {e}")).in_file(path));
+        return String::from_utf16(&units).map_err(|e| EvalError::invalid(format!("Invalid UTF-16: {e}")).in_file(path));
     }
     match String::from_utf8(bytes) {
         Ok(s) => Ok(s),
@@ -69,21 +58,15 @@ fn decode(bytes: Vec<u8>, path: &str) -> Result<String> {
 }
 
 pub fn parse_file(path: &str) -> Result<ProjectFile> {
-    let bytes = std::fs::read(path).map_err(|e| {
-        EvalError::invalid(format!("Could not read project file: {e}")).in_file(path)
-    })?;
+    let bytes = std::fs::read(path).map_err(|e| EvalError::invalid(format!("Could not read project file: {e}")).in_file(path))?;
     let text = decode(bytes, path)?;
     parse_str(path, &text)
 }
 
 pub fn parse_str(path: &str, text: &str) -> Result<ProjectFile> {
-    let opts = roxmltree::ParsingOptions {
-        allow_dtd: true,
-        ..Default::default()
-    };
-    let doc = roxmltree::Document::parse_with_options(text, opts).map_err(|e| {
-        EvalError::invalid(format!("Project file is not valid XML: {e}")).in_file(path)
-    })?;
+    let opts = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+    let doc = roxmltree::Document::parse_with_options(text, opts)
+        .map_err(|e| EvalError::invalid(format!("Project file is not valid XML: {e}")).in_file(path))?;
     let root_node = doc.root_element();
     if root_node.tag_name().name() != "Project" {
         return Err(EvalError::invalid(format!(
@@ -94,19 +77,10 @@ pub fn parse_str(path: &str, text: &str) -> Result<ProjectFile> {
     }
     let root = Arc::new(convert(&doc, text, root_node, false));
     let dir = paths::directory_name(path).unwrap_or("").to_string();
-    Ok(ProjectFile {
-        path: path.to_string(),
-        dir,
-        root,
-    })
+    Ok(ProjectFile { path: path.to_string(), dir, root })
 }
 
-fn convert(
-    doc: &roxmltree::Document,
-    text: &str,
-    node: roxmltree::Node,
-    want_value: bool,
-) -> Element {
+fn convert(doc: &roxmltree::Document, text: &str, node: roxmltree::Node, want_value: bool) -> Element {
     let name: Box<str> = node.tag_name().name().into();
     let attrs = node
         .attributes()
@@ -147,20 +121,12 @@ fn convert(
         })
         .collect();
 
-    Element {
-        name,
-        attrs,
-        children,
-        value,
-        line,
-    }
+    Element { name, attrs, children, value, line }
 }
 
 /// True if `node` is an item element (a child of ItemGroup/ItemDefinitionGroup), so its children are metadata.
 fn want_value_for_metadata(node: roxmltree::Node) -> bool {
-    node.parent_element()
-        .map(|p| matches!(p.tag_name().name(), "ItemGroup" | "ItemDefinitionGroup"))
-        .unwrap_or(false)
+    node.parent_element().map(|p| matches!(p.tag_name().name(), "ItemGroup" | "ItemDefinitionGroup")).unwrap_or(false)
 }
 
 fn inner_xml(text: &str, node: roxmltree::Node) -> String {
