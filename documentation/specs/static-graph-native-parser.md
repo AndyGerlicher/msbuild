@@ -112,8 +112,21 @@ Warm runs on a developer machine. "Native" is the time spent in the native libra
 
 With predictions (QuickBuild repo, 52 predictors that support `IProjectData`), all 165,336 predictions match. End to
 end, graph plus predictions takes ~2.0 s managed (1.3 s graph + 0.65 s predictions) vs ~1.1–1.3 s native (0.25 s
-graph + 0.85–1.1 s predictions over session queries). Prediction time is now dominated by JSON query overhead
-(~140k queries, mostly target lookups and conditions). A batched or binary query protocol is the next step.
+graph + 0.85–1.1 s predictions over session queries).
+
+On a large customer repo (2213 nodes, 67,211 edges, Rush/JS plus C#), the graph and all 1,700,090 predictions match.
+Graph construction takes 1.1 s native vs 11.6 s managed; graph plus predictions takes ~8.3 s native vs ~16.9 s
+managed. Getting there required MSBuild-equivalent caching:
+* glob results with excludes applied, shared across evaluations
+* directory listings
+* compiled exclude regexes
+* item path keys
+
+It also required a scalable allocator (mimalloc): with the system heap, parallel item evaluation from many host
+threads was ~10× slower than its single-threaded cost.
+
+Prediction time is now dominated by JSON query overhead (target lookups and conditions). A batched or binary query
+protocol is the next step.
 
 ## Building and trying it
 
@@ -131,8 +144,10 @@ $env:MSBUILDNATIVEGRAPHVALIDATION = 'throw'
 dotnet test ..\Build.UnitTests\Microsoft.Build.Engine.UnitTests.csproj -f net11.0 -- --filter-class "Microsoft.Build.Graph.UnitTests.ProjectGraphTests"
 ```
 
-`MSBUILD_STATIC_GRAPH_DUMP_REQUEST=<file>` captures the exact request a host sent, so it can be replayed with
-`msbuild-graph --request <file>`.
+`MSBUILD_STATIC_GRAPH_DUMP_REQUEST=<file>` captures the exact request a host sent (graph builds and sessions), so it
+can be replayed with `msbuild-graph --request <file>`. Add `--session-items None,Compile` to replay it as a session
+and query those item types for every node in parallel, the way a host running predictors does. The output includes
+item evaluation timings.
 
 ## Known gaps / next steps
 
