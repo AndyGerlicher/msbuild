@@ -23,6 +23,7 @@ pub mod graph;
 pub mod items;
 pub mod paths;
 pub mod props;
+pub mod proto;
 pub mod sdk;
 pub mod session;
 pub mod xml;

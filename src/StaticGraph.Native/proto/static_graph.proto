@@ -1,0 +1,200 @@
+// Binary contract of the native static graph library's protobuf C ABI:
+//   msbuild_graph_build_pb         GraphRequest  -> GraphResponse
+//   msbuild_graph_session_create   GraphRequest  -> GraphResponse (+ session handle)
+//   msbuild_graph_session_query    Query         -> QueryResponse
+// The Rust types are hand-derived with prost in src/proto.rs (no protoc needed) and must stay in sync with this file.
+// Hosts generate their bindings from this file (e.g. Grpc.Tools for C#).
+syntax = "proto3";
+
+package msbuild.static_graph.v1;
+
+option csharp_namespace = "Microsoft.Build.StaticGraph.Native.V1";
+
+message StringList {
+  repeated string values = 1;
+}
+
+message StringMap {
+  map<string, string> values = 1;
+}
+
+// ---------------------------------------------------------------------------------------------- graph construction
+
+message EntryPoint {
+  string project_path = 1;
+  map<string, string> global_properties = 2;
+}
+
+// The MSBuild installation/toolset to emulate. Presence of a map replaces the defaults derived from tools_path.
+message Toolset {
+  optional string tools_path = 1;
+  optional string extensions_path = 2;
+  optional string sdks_path = 3;
+  optional string msbuild_version = 4;
+  StringMap properties = 5;
+  StringMap reserved_properties = 6;
+  StringMap environment = 7;
+}
+
+message GraphRequest {
+  repeated EntryPoint entry_points = 1;
+  // Applied to every entry point (entry point properties win).
+  map<string, string> global_properties = 2;
+  // Targets to compute per-node target lists for; absent means default targets.
+  StringList entry_targets = 3;
+  optional bool compute_target_lists = 4;
+  // "Partial" (default) or "Full".
+  optional string graph_mode = 5;
+  // 0 means the number of processors.
+  uint32 max_degree_of_parallelism = 6;
+  Toolset toolset = 7;
+  optional string nuget_packages_path = 8;
+  repeated string sdks_paths = 9;
+  repeated string properties_to_return = 10;
+  repeated string item_types_to_return = 11;
+  optional bool include_item_metadata = 12;
+  // Target names reported in Node.existing_targets when the project defines them.
+  repeated string targets_to_check = 13;
+}
+
+message Error {
+  // Unsupported | InvalidProject | CircularDependency | InvalidRequest | Internal
+  string kind = 1;
+  string message = 2;
+  optional string file = 3;
+}
+
+message GraphItem {
+  string include = 1;
+  map<string, string> metadata = 2;
+}
+
+message GraphItemList {
+  repeated GraphItem items = 1;
+}
+
+message Node {
+  uint32 id = 1;
+  string project_path = 2;
+  map<string, string> global_properties = 3;
+  // OuterBuild | InnerBuild | NonMultitargeting
+  string project_type = 4;
+  repeated string default_targets = 5;
+  repeated uint32 references = 6;
+  // Absent when target lists were not computed.
+  StringList targets = 7;
+  repeated string existing_targets = 8;
+  map<string, string> properties = 9;
+  map<string, GraphItemList> items = 10;
+}
+
+message Edge {
+  uint32 from = 1;
+  uint32 to = 2;
+  string item_type = 3;
+  string targets = 4;
+}
+
+message GraphResponse {
+  Error error = 1;
+  repeated Node nodes = 2;
+  repeated Edge edges = 3;
+  repeated uint32 entry_point_nodes = 4;
+  repeated uint32 root_nodes = 5;
+  // elapsedMs, evaluations, sdkResolveMs, ... (timings are cumulative across threads).
+  map<string, double> stats = 6;
+  repeated string approximations = 7;
+}
+
+// ---------------------------------------------------------------------------------------------- session queries
+
+enum QueryKind {
+  QUERY_KIND_UNSPECIFIED = 0;
+  // Properties (unescaped), import paths, default and initial targets.
+  QUERY_KIND_PROJECT = 1;
+  // One target (by name in Query.value), with its tasks.
+  QUERY_KIND_TARGET = 2;
+  // All targets without their tasks.
+  QUERY_KIND_TARGET_HEADERS = 3;
+  // Final items of Query.item_type.
+  QUERY_KIND_ITEMS = 4;
+  // ProjectInstance.ExpandString(Query.value).
+  QUERY_KIND_EXPAND = 5;
+  // ProjectInstance.EvaluateCondition(Query.value).
+  QUERY_KIND_CONDITION = 6;
+  // Session diagnostics as JSON text (in QueryResponse.value).
+  QUERY_KIND_STATS = 7;
+}
+
+message Query {
+  QueryKind kind = 1;
+  uint32 node = 2;
+  string item_type = 3;
+  string value = 4;
+}
+
+message Project {
+  string full_path = 1;
+  map<string, string> properties = 2;
+  repeated string import_paths = 3;
+  repeated string default_targets = 4;
+  repeated string initial_targets = 5;
+}
+
+message Task {
+  string name = 1;
+  string condition = 2;
+  // Task element attributes other than Condition, ContinueOnError, MSBuildRuntime and MSBuildArchitecture.
+  map<string, string> parameters = 3;
+}
+
+message Target {
+  string name = 1;
+  string condition = 2;
+  string depends_on_targets = 3;
+  string before_targets = 4;
+  string after_targets = 5;
+  // Index into the enclosing message's files (the file that defines the target and its tasks).
+  uint32 file = 6;
+  repeated Task tasks = 7;
+}
+
+message TargetLookup {
+  bool found = 1;
+  Target target = 2;
+  repeated string files = 3;
+}
+
+message TargetList {
+  repeated Target targets = 1;
+  repeated string files = 2;
+}
+
+message Item {
+  string include = 1;
+  // Index into ItemList.files.
+  uint32 defining_file = 2;
+  string recursive_dir = 3;
+  // Parallel lists: metadata_names are indexes into ItemList.names (item definition defaults, overridden by direct
+  // metadata; values unescaped).
+  repeated uint32 metadata_names = 4;
+  repeated string metadata_values = 5;
+}
+
+message ItemList {
+  repeated Item items = 1;
+  repeated string names = 2;
+  repeated string files = 3;
+}
+
+message QueryResponse {
+  oneof result {
+    Error error = 1;
+    Project project = 2;
+    TargetLookup target = 3;
+    TargetList targets = 4;
+    ItemList items = 5;
+    string value = 6;
+    bool condition = 7;
+  }
+}

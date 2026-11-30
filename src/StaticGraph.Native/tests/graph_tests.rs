@@ -1,9 +1,11 @@
-//! End-to-end tests of the JSON API on small on-disk project graphs.
+//! End-to-end tests of the JSON API and the protobuf session ABI on small on-disk project graphs.
 
 use std::path::Path;
 
 use msbuild_static_graph::api::{self, EntryPointRequest, GraphRequest, GraphResponse};
 use msbuild_static_graph::error::ErrorKind;
+use msbuild_static_graph::proto::query_response::Result as Answer;
+use msbuild_static_graph::{ffi, proto};
 
 fn write(dir: &Path, name: &str, content: &str) -> String {
     let p = dir.join(name);
@@ -160,9 +162,53 @@ fn unsupported_constructs_are_reported_as_unsupported() {
     assert_eq!(api::run(&req).err().unwrap().kind, ErrorKind::Unsupported);
 }
 
+/// A session over the protobuf C ABI, as hosts use it.
+struct PbSession(*mut std::ffi::c_void);
+
+impl PbSession {
+    fn create(project: &str) -> PbSession {
+        use prost::Message;
+        let req = proto::GraphRequest {
+            entry_points: vec![proto::EntryPoint { project_path: project.to_string(), global_properties: Default::default() }],
+            ..Default::default()
+        };
+        let bytes = req.encode_to_vec();
+        let (mut resp, mut len) = (std::ptr::null_mut(), 0usize);
+        let s = unsafe { ffi::msbuild_graph_session_create(bytes.as_ptr(), bytes.len(), None, std::ptr::null_mut(), &mut resp, &mut len) };
+        let response = proto::GraphResponse::decode(unsafe { std::slice::from_raw_parts(resp, len) }).unwrap();
+        unsafe { ffi::msbuild_graph_free_bytes(resp, len) };
+        assert!(!s.is_null(), "{:?}", response.error);
+        assert_eq!(response.nodes.len(), 1);
+        PbSession(s)
+    }
+
+    fn query(&self, kind: proto::QueryKind, item_type: &str, value: &str) -> Answer {
+        use prost::Message;
+        let q = proto::Query { kind: kind as i32, node: 0, item_type: item_type.into(), value: value.into() }.encode_to_vec();
+        let mut len = 0usize;
+        let r = unsafe { ffi::msbuild_graph_session_query(self.0, q.as_ptr(), q.len(), &mut len) };
+        let resp = proto::QueryResponse::decode(unsafe { std::slice::from_raw_parts(r, len) }).unwrap();
+        unsafe { ffi::msbuild_graph_free_bytes(r, len) };
+        resp.result.unwrap()
+    }
+
+    fn items(&self, item_type: &str) -> proto::ItemList {
+        match self.query(proto::QueryKind::Items, item_type, "") {
+            Answer::Items(i) => i,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+impl Drop for PbSession {
+    fn drop(&mut self) {
+        unsafe { ffi::msbuild_graph_session_free(self.0) };
+    }
+}
+
 #[test]
 fn sessions_answer_queries_on_retained_evaluations() {
-    use msbuild_static_graph::session::Session;
+    use proto::QueryKind;
 
     let d = tempfile::tempdir().unwrap();
     write(d.path(), "src/a.cs", "");
@@ -180,38 +226,40 @@ fn sessions_answer_queries_on_retained_evaluations() {
              </Target>
            </Project>"#,
     );
-    let request = serde_json::json!({ "entryPoints": [{ "projectPath": p }] }).to_string();
-    let (session, response) = Session::create(&request, None);
-    let session = session.unwrap_or_else(|| panic!("{response}"));
+    let session = PbSession::create(&p);
 
-    let project: serde_json::Value = serde_json::from_str(&session.query(r#"{"op":"project","node":0}"#)).unwrap();
-    assert_eq!(project["properties"]["OutDir"], "bin\\");
-    assert_eq!(project["initialTargets"][0], "Init");
-    let build = project["targets"].as_array().unwrap().iter().find(|t| t["name"] == "Build").unwrap();
-    assert_eq!(build["dependsOnTargets"], "Init");
-    assert_eq!(build["tasks"][0]["name"], "Copy");
-    assert_eq!(build["tasks"][0]["parameters"]["DestinationFolder"], "$(OutDir)");
-    assert!(build["tasks"][0]["parameters"].get("ContinueOnError").is_none());
+    let Answer::Project(project) = session.query(QueryKind::Project, "", "") else { panic!() };
+    assert_eq!(project.properties["OutDir"], "bin\\");
+    assert_eq!(project.initial_targets, ["Init"]);
+
+    let Answer::Targets(headers) = session.query(QueryKind::TargetHeaders, "", "") else { panic!() };
+    let build = headers.targets.iter().find(|t| t.name == "Build").unwrap();
+    assert_eq!(build.depends_on_targets, "Init");
+    assert!(build.tasks.is_empty(), "headers omit tasks");
+    assert_eq!(headers.files[build.file as usize], p);
+
+    let Answer::Target(lookup) = session.query(QueryKind::Target, "", "build") else { panic!() };
+    let build = lookup.target.unwrap();
+    assert_eq!(build.tasks[0].name, "Copy");
+    assert_eq!(build.tasks[0].parameters["DestinationFolder"], "$(OutDir)");
+    assert!(!build.tasks[0].parameters.contains_key("ContinueOnError"));
+    let Answer::Target(missing) = session.query(QueryKind::Target, "", "Nope") else { panic!() };
+    assert!(!missing.found);
 
     // Compile isn't needed for the graph; it is evaluated lazily on first query.
-    let items: serde_json::Value = serde_json::from_str(&session.query(r#"{"op":"items","node":0,"itemType":"Compile"}"#)).unwrap();
-    let items = items["items"].as_array().unwrap();
-    assert_eq!(items.len(), 2);
-    assert_eq!(items[0]["metadata"]["Kind"], "source");
+    let items = session.items("Compile");
+    assert_eq!(items.items.len(), 2);
+    let kind = items.names.iter().position(|n| n == "Kind").unwrap() as u32;
+    let first = &items.items[0];
+    assert_eq!(first.metadata_values[first.metadata_names.iter().position(|&n| n == kind).unwrap()], "source");
+    assert_eq!(items.files[first.defining_file as usize], p);
 
-    let expanded: serde_json::Value =
-        serde_json::from_str(&session.query(r#"{"op":"expand","node":0,"value":"$(OutDir)@(Compile->'%(Filename)')"}"#)).unwrap();
-    assert_eq!(expanded["value"], "bin\\a;b", "{expanded}");
-    let cond: serde_json::Value =
-        serde_json::from_str(&session.query(r#"{"op":"condition","node":0,"value":"'@(Compile)' != '' and '$(OutDir)' == 'bin\\'"}"#))
-            .unwrap();
-    assert_eq!(cond["value"], true);
+    assert_eq!(session.query(QueryKind::Expand, "", "$(OutDir)@(Compile->'%(Filename)')"), Answer::Value("bin\\a;b".into()));
+    assert_eq!(session.query(QueryKind::Condition, "", "'@(Compile)' != '' and '$(OutDir)' == 'bin\\'"), Answer::Condition(true));
+    assert!(matches!(session.query(QueryKind::Condition, "", "'a' == "), Answer::Error(_)));
 }
-
 #[test]
 fn item_operations_match_msbuild_edge_cases() {
-    use msbuild_static_graph::session::Session;
-
     let d = tempfile::tempdir().unwrap();
     write(d.path(), "a.cs", "");
     write(d.path(), "b.cs", "");
@@ -239,13 +287,8 @@ fn item_operations_match_msbuild_edge_cases() {
              </ItemGroup>
            </Project>"#,
     );
-    let request = serde_json::json!({ "entryPoints": [{ "projectPath": p }] }).to_string();
-    let (session, response) = Session::create(&request, None);
-    let session = session.unwrap_or_else(|| panic!("{response}"));
-    let items = |t: &str| -> Vec<String> {
-        let v: serde_json::Value = serde_json::from_str(&session.query(&format!(r#"{{"op":"items","node":0,"itemType":"{t}"}}"#))).unwrap();
-        v["items"].as_array().unwrap_or_else(|| panic!("{v}")).iter().map(|i| i["include"].as_str().unwrap().to_string()).collect()
-    };
+    let session = PbSession::create(&p);
+    let items = |t: &str| -> Vec<String> { session.items(t).items.into_iter().map(|i| i.include).collect() };
     assert_eq!(items("Kept"), ["k1", "k2"]);
     assert_eq!(items("Literal"), ["x$(Unclosed"]);
     assert_eq!(items("Found"), ["all"]);

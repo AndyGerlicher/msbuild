@@ -27,7 +27,7 @@ target execution, and solution (`.sln`/`.slnx`) entry points (not yet ported; re
 | Conditions | `condition.rs` |
 | SDK resolution: host callback (MSBuild's real resolvers), `MSBuildSDKsPath`, restored NuGet SDKs via `global.json` | `sdk.rs` |
 | Port of `GraphBuilder`, `ProjectInterpretation`, `GetTargetLists` | `graph.rs` |
-| JSON request/response, C ABI, CLI | `api.rs`, `ffi.rs`, `include/msbuild_static_graph.h`, `src/bin/msbuild_graph.rs` |
+| JSON and protobuf request/response, C ABI, CLI | `api.rs`, `proto.rs`, `proto/static_graph.proto`, `ffi.rs`, `include/msbuild_static_graph.h`, `src/bin/msbuild_graph.rs` |
 
 Lazy item evaluation is sound because properties never depend on items during evaluation, and an item operation only
 observes other item types' state at its own position, which the lazy evaluator reproduces. It skips the most expensive
@@ -65,17 +65,33 @@ the SDK's props. On QuickBuild this cut host SDK resolution from ~1.7 s to ~10 m
 
 ### Sessions (evaluation data for predictors)
 
+Sessions use a protobuf contract (`proto/static_graph.proto`) over the C ABI. Hosts issue hundreds of thousands of
+small queries per build, so JSON per call was the dominant cost. Graph builds have a protobuf entry point too
+(`msbuild_graph_build_pb`); the JSON entry points remain for MSBuild's bridge and the CLI.
+
 ```c
-void* msbuild_graph_session_create(const char* request_json, msbuild_graph_sdk_resolver resolver, void* context, char** response);
-char* msbuild_graph_session_query(const void* session, const char* query_json);
+uint8_t* msbuild_graph_build_pb(const uint8_t* request, size_t request_len, msbuild_graph_sdk_resolver resolver, void* context, size_t* response_len);
+void* msbuild_graph_session_create(const uint8_t* request, size_t request_len, msbuild_graph_sdk_resolver resolver, void* context, uint8_t** response, size_t* response_len);
+uint8_t* msbuild_graph_session_query(const void* session, const uint8_t* query, size_t query_len, size_t* response_len);
 void msbuild_graph_session_free(void* session);
+void msbuild_graph_free_bytes(uint8_t* buffer, size_t length);
 ```
 
-A session builds the graph and keeps every node's evaluation state, so hosts can query evaluated data lazily: the
-properties, targets (one by name or all, optionally without tasks), final items of a type, and
-`ExpandString`/`EvaluateCondition` equivalents (see `include/msbuild_static_graph.h`). Items are evaluated on demand per
-type. Item lists as of each item operation are cached per node: an operation only sees other item types as of its own
-position, so these prefixes are deterministic and shared by all queries.
+The Rust message types are derived with prost directly in `src/proto.rs`, so building needs no `protoc`; they must stay
+in sync with the `.proto` file. Hosts generate their bindings from the `.proto` (QuickBuild uses Grpc.Tools). This is
+in-process FFI, not RPC; a gRPC service could expose the same messages out of process if a host needs that.
+
+A session builds the graph and keeps every node's evaluation state, so hosts can query evaluated data lazily:
+* properties
+* target headers (all targets without tasks, in one query)
+* one target with its tasks
+* final items of a type
+* `ExpandString`/`EvaluateCondition` equivalents
+
+Large responses intern repeated strings (file paths, metadata names) into per-response tables.
+
+Items are evaluated on demand per type. Item lists as of each item operation are cached per node: an operation only
+sees other item types as of its own position, so these prefixes are deterministic and shared by all queries.
 
 Build engines run [MSBuild Prediction](https://github.com/microsoft/MSBuildPrediction) predictors on every node, which
 needs evaluation data, not just the graph. Instead of porting ~60 predictors to Rust, MSBuildPrediction gets an
@@ -115,8 +131,8 @@ end, graph plus predictions takes ~2.0 s managed (1.3 s graph + 0.65 s predictio
 graph + 0.85–1.1 s predictions over session queries).
 
 On a large customer repo (2213 nodes, 67,211 edges, Rush/JS plus C#), the graph and all 1,700,090 predictions match.
-Graph construction takes 1.1 s native vs 11.6 s managed; graph plus predictions takes ~8.3 s native vs ~16.9 s
-managed. Getting there required MSBuild-equivalent caching:
+Graph construction takes ~1 s native vs 10.5–11.9 s managed. Graph plus predictions takes ~6.5 s native vs ~17 s
+managed (with the JSON session protocol it was ~8.3 s native). Getting there required MSBuild-equivalent caching:
 * glob results with excludes applied, shared across evaluations
 * directory listings
 * compiled exclude regexes
@@ -125,8 +141,9 @@ managed. Getting there required MSBuild-equivalent caching:
 It also required a scalable allocator (mimalloc): with the system heap, parallel item evaluation from many host
 threads was ~10× slower than its single-threaded cost.
 
-Prediction time is now dominated by JSON query overhead (target lookups and conditions). A batched or binary query
-protocol is the next step.
+With the protobuf session protocol, native predictions run at about managed speed (QuickBuild repo: 0.76–0.81 s vs
+0.70–0.78 s; customer repo: 5.6 s vs 5.2–5.4 s). The remaining per-query overhead is mostly target task lookups (one
+query per target whose tasks a predictor reads) and conditions.
 
 ## Building and trying it
 
@@ -155,6 +172,6 @@ item evaluation timings.
 * Predictors that only support `ProjectInstance` (several QuickBuild-specific ones) can't run on native evaluations
   until they're migrated to `IProjectData`. The same applies to other QuickBuild parser code that reads
   `ProjectInstance`s directly.
-* The session query protocol is JSON per call. Batching or a binary format would remove most of the remaining
-  prediction overhead.
+* Task lookups are one query per target whose tasks a predictor reads (~130 per node on the customer repo). Batching
+  them per node would remove most of the remaining per-query overhead.
 * Unix paths (`\` → `/` adjustment in property values) are not emulated yet; development and validation were on Windows.

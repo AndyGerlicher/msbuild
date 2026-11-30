@@ -472,7 +472,7 @@ internal sealed class NativeStaticGraph
 #if NET
     private static unsafe class Interop
     {
-        private const uint SupportedAbiVersion = 1;
+        private const uint SupportedAbiVersion = 2;
         private static readonly object s_lock = new();
         private static bool s_initialized;
         private static string? s_failure;

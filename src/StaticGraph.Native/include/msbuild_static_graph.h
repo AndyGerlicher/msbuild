@@ -2,13 +2,14 @@
 #ifndef MSBUILD_STATIC_GRAPH_H
 #define MSBUILD_STATIC_GRAPH_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* Version of the JSON request/response contract. */
+/* Version of the C ABI and its JSON/protobuf contracts. 2: protobuf sessions and msbuild_graph_build_pb. */
 uint32_t msbuild_graph_abi_version(void);
 
 /* Builds a project graph. `request_json` is a UTF-8 JSON GraphRequest; returns a UTF-8 JSON GraphResponse that
@@ -26,29 +27,28 @@ char* msbuild_graph_build_ex(const char* request_json, msbuild_graph_sdk_resolve
 
 void msbuild_graph_free_string(char* s);
 
+/* Protobuf entry points. Messages are defined in proto/static_graph.proto; buffers returned by the library must be
+ * released with msbuild_graph_free_bytes(buffer, length).
+ *
+ * msbuild_graph_build_pb: GraphRequest -> GraphResponse, like msbuild_graph_build_ex. */
+uint8_t* msbuild_graph_build_pb(const uint8_t* request, size_t request_len, msbuild_graph_sdk_resolver resolver, void* context, size_t* response_len);
+
 /* Sessions: build the graph and keep every node's evaluation alive so hosts can query evaluated data lazily (for
  * example to run MSBuild Prediction predictors without MSBuild ProjectInstances).
  *
- * msbuild_graph_session_create builds the graph like msbuild_graph_build_ex, stores the GraphResponse JSON in
- * *response (free with msbuild_graph_free_string), and returns a session handle, or NULL if the graph failed (see the
- * response's "error"). The resolver is only used during this call.
+ * msbuild_graph_session_create builds the graph from a GraphRequest, stores the encoded GraphResponse in
+ * *response/*response_len, and returns a session handle, or NULL if the graph failed (see GraphResponse.error). The
+ * resolver is only used during this call.
  *
- * msbuild_graph_session_query takes a JSON query {"op", "node", "itemType", "value"} and returns JSON (free with
- * msbuild_graph_free_string); errors are returned as {"error": {...}}. Thread-safe. Ops:
- *   project    properties (unescaped), importPaths, defaultTargets, initialTargets, and targets
- *              (value "noTargets" omits the targets, which are large for SDK projects)
- *   target     {"target": <target or null>} for the target named by value
- *   targets    all targets (value "headers" omits their tasks)
- *   items      final items of itemType: include, definingFile, recursiveDir, metadata (evaluated lazily, cached)
- *   expand     ProjectInstance.ExpandString(value) -> {"value": string}
- *   condition  ProjectInstance.EvaluateCondition(value) -> {"value": bool}
- *   stats      session diagnostics (query counts, timings)
+ * msbuild_graph_session_query answers an encoded Query with an encoded QueryResponse (see QueryKind for the
+ * supported queries; errors are returned in QueryResponse.error). Thread-safe.
  *
  * msbuild_graph_session_free releases a session; it must not be in use by concurrent queries. */
-void* msbuild_graph_session_create(const char* request_json, msbuild_graph_sdk_resolver resolver, void* context, char** response);
+void* msbuild_graph_session_create(const uint8_t* request, size_t request_len, msbuild_graph_sdk_resolver resolver, void* context, uint8_t** response, size_t* response_len);
 
-char* msbuild_graph_session_query(const void* session, const char* query_json);
+uint8_t* msbuild_graph_session_query(const void* session, const uint8_t* query, size_t query_len, size_t* response_len);
 
+void msbuild_graph_free_bytes(uint8_t* buffer, size_t length);
 void msbuild_graph_session_free(void* session);
 
 #ifdef __cplusplus
