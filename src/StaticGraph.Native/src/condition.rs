@@ -97,9 +97,21 @@ fn tokenize(cond: &str) -> Result<Vec<Tok>> {
                 i += 1
             }
             b'\'' | b'"' | b'`' => {
-                let end = cond[i + 1..].find(c as char).ok_or_else(|| err("unterminated string"))? + i + 1;
-                toks.push(Tok::Str(cond[i + 1..end].to_string()));
-                i = end + 1;
+                // Like MSBuild's scanner, item lists inside strings are skipped whole, since transforms and separators
+                // contain quotes of their own: '@(X->'%(Y)', ';')'.
+                let mut j = i + 1;
+                loop {
+                    match b.get(j) {
+                        None => return Err(err("unterminated string")),
+                        Some(&q) if q == c => break,
+                        Some(b'@') if b.get(j + 1) == Some(&b'(') => {
+                            j = find_close_paren(b, j + 1).ok_or_else(|| err("unbalanced parentheses"))? + 1;
+                        }
+                        Some(_) => j += 1,
+                    }
+                }
+                toks.push(Tok::Str(cond[i + 1..j].to_string()));
+                i = j + 1;
             }
             b'$' | b'@' | b'%' if b.get(i + 1) == Some(&b'(') => {
                 let close = find_close_paren(b, i + 1).ok_or_else(|| err("unbalanced parentheses"))?;

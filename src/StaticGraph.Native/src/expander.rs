@@ -53,6 +53,29 @@ fn is_name_char(c: u8) -> bool {
 }
 
 /// Given `s[open]` == '(' returns the index of the matching ')' honoring quotes.
+/// Whether `s` references item metadata (`%(...)`) outside item lists; `%(...)` inside `@(...)` belongs to a transform.
+pub fn has_bare_metadata(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i + 1 < b.len() {
+        if b[i + 1] == b'(' {
+            match b[i] {
+                b'%' => return true,
+                b'@' => match find_close_paren(b, i + 1) {
+                    Some(close) => {
+                        i = close + 1;
+                        continue;
+                    }
+                    None => return false,
+                },
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 pub fn find_close_paren(s: &[u8], open: usize) -> Option<usize> {
     let mut depth = 0i32;
     let mut i = open;
@@ -204,8 +227,11 @@ impl<'a> Expander<'a> {
         let mut i = first;
         while i < b.len() {
             if b[i] == b'$' && i + 1 < b.len() && b[i + 1] == b'(' {
-                let close = find_close_paren(b, i + 1)
-                    .ok_or_else(|| EvalError::invalid(format!("The expression \"{s}\" cannot be evaluated: unbalanced parentheses.")))?;
+                // Like MSBuild, a malformed "$(" (no closing parenthesis) and the rest of the expression stay literal.
+                let Some(close) = find_close_paren(b, i + 1) else {
+                    out.push_str(&s[i..]);
+                    break;
+                };
                 let body = &s[i + 2..close];
                 self.eval_property_body(body, &mut out)?;
                 i = close + 1;

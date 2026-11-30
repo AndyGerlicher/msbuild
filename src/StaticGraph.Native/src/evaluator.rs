@@ -19,7 +19,7 @@ use crate::error::{EvalError, Result};
 use crate::escape::{escape, has_wildcards, unescape};
 use crate::expander::{split_top_level, Expander, FileCtx, ItemLookup};
 use crate::functions::FnEnv;
-use crate::glob::{self, SpecMatcher};
+use crate::glob::{self, SpecMatcher, SpecSet};
 use crate::items::{Item, MetadataList};
 use crate::paths;
 use crate::props::{GlobalProps, PropKind, PropTable};
@@ -753,9 +753,9 @@ impl<'e> ItemPass<'e> {
         Ok(v)
     }
 
-    fn matchers(&self, e: &Expander, spec: &str) -> Result<Vec<SpecMatcher>> {
+    fn matchers(&self, e: &Expander, spec: &str) -> Result<SpecSet> {
         let expanded = e.expand_props(spec)?;
-        let mut out = Vec::new();
+        let mut out = SpecSet::default();
         for frag in split_fragments(&expanded) {
             if let Some(body) = whole_item_expression(frag) {
                 let (vals, _) = e.eval_item_expression(body)?;
@@ -782,7 +782,7 @@ impl<'e> ItemPass<'e> {
             return Ok(());
         }
         let cond = el.condition();
-        let per_item_condition = cond.contains("%(");
+        let per_item_condition = crate::expander::has_bare_metadata(cond);
         if !per_item_condition && !(ConditionEvaluator { expander: &e, directory: project_dir }).evaluate(cond).map_err(wrap)? {
             return Ok(());
         }
@@ -807,7 +807,7 @@ impl<'e> ItemPass<'e> {
                         .collect();
                     (self.matchers(&e, exclude).map_err(wrap)?, prune)
                 }
-                None => (Vec::new(), Vec::new()),
+                None => (SpecSet::default(), Vec::new()),
             };
 
             let mut new_items: Vec<Item> = Vec::new();
@@ -844,7 +844,7 @@ impl<'e> ItemPass<'e> {
                 new_items.retain(|it| {
                     let full = it.full_path();
                     let key = paths::path_key(&full);
-                    !excludes.iter().any(|m| m.matches(&full, &key))
+                    !excludes.matches(&full, &key)
                 });
             }
 
@@ -861,7 +861,7 @@ impl<'e> ItemPass<'e> {
             list.retain(|it| {
                 let full = it.full_path();
                 let key = paths::path_key(&full);
-                !ms.iter().any(|m| m.matches(&full, &key))
+                !ms.matches(&full, &key)
             });
             return Ok(());
         }
@@ -872,7 +872,7 @@ impl<'e> ItemPass<'e> {
             for (idx, it) in list.iter().enumerate() {
                 let full = it.full_path();
                 let key = paths::path_key(&full);
-                if ms.iter().any(|m| m.matches(&full, &key)) {
+                if ms.matches(&full, &key) {
                     if per_item_condition {
                         let ie = e.with_item(ty, it);
                         if !(ConditionEvaluator { expander: &ie, directory: project_dir }).evaluate(cond).map_err(wrap)? {

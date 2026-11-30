@@ -207,3 +207,43 @@ fn sessions_answer_queries_on_retained_evaluations() {
             .unwrap();
     assert_eq!(cond["value"], true);
 }
+
+#[test]
+fn item_operations_match_msbuild_edge_cases() {
+    use msbuild_static_graph::session::Session;
+
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "a.cs", "");
+    write(d.path(), "b.cs", "");
+    let p = write(
+        d.path(),
+        "1.proj",
+        r#"<Project>
+             <ItemGroup>
+               <PackageReference Include="P1" />
+               <Compile Include="*.cs" />
+               <!-- Quotes inside an item list inside a quoted string. -->
+               <Kept Include="k1" Condition="'@(PackageReference->WithMetadataValue('Identity', 'Missing'))' == ''" />
+               <!-- %() inside a transform is not a bare metadata reference. -->
+               <Kept Include="k2" Condition="'@(Compile->'%(Filename)')' != ''" />
+               <!-- A malformed "$(" stays literal. -->
+               <Literal Include="x$(Unclosed" />
+               <!-- Literal Remove specs from a large item list. -->
+               <Compile Remove="@(Compile)" Condition="'@(Compile->Count())' == '3'" />
+               <Remaining Include="@(Compile)" />
+               <Compile Remove="a.cs" />
+             </ItemGroup>
+           </Project>"#,
+    );
+    let request = serde_json::json!({ "entryPoints": [{ "projectPath": p }] }).to_string();
+    let (session, response) = Session::create(&request, None);
+    let session = session.unwrap_or_else(|| panic!("{response}"));
+    let items = |t: &str| -> Vec<String> {
+        let v: serde_json::Value = serde_json::from_str(&session.query(&format!(r#"{{"op":"items","node":0,"itemType":"{t}"}}"#))).unwrap();
+        v["items"].as_array().unwrap_or_else(|| panic!("{v}")).iter().map(|i| i["include"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(items("Kept"), ["k1", "k2"]);
+    assert_eq!(items("Literal"), ["x$(Unclosed"]);
+    assert_eq!(items("Remaining"), ["a.cs", "b.cs"]);
+    assert_eq!(items("Compile"), ["b.cs"]);
+}

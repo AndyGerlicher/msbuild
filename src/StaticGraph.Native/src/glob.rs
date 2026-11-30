@@ -5,6 +5,7 @@ use regex::Regex;
 use crate::ci;
 use crate::paths;
 
+#[derive(Clone)]
 pub struct GlobMatch {
     /// Include as MSBuild would produce it: the fixed directory part as written + the matched remainder.
     pub include: String,
@@ -80,6 +81,36 @@ pub fn expand(project_dir: &str, pattern: &str) -> Vec<GlobMatch> {
 /// Like `expand`, but never descends into directories matching any of `prune` (directory-prefix matchers derived
 /// from `prefix/**` excludes; see `SpecMatcher::dir_prefix`), like MSBuild's FileMatcher.
 pub fn expand_pruned(project_dir: &str, pattern: &str, prune: &[SpecMatcher]) -> Vec<GlobMatch> {
+    // Shared across evaluations like MSBuild's EvaluationContext glob cache: projects in the same directory (for
+    // example the inner builds of a multi-targeted project) expand the same globs.
+    let mut key = format!("{}|{}", crate::ci::lower(project_dir), pattern);
+    for m in prune {
+        key.push('|');
+        key.push_str(match m {
+            SpecMatcher::Literal(k) => k,
+            SpecMatcher::Pattern(r) => r.as_str(),
+        });
+    }
+    if let Some(v) = glob_cache().read().unwrap().get(&key) {
+        return v.as_ref().clone();
+    }
+    let result = expand_uncached(project_dir, pattern, prune);
+    glob_cache().write().unwrap().insert(key, std::sync::Arc::new(result.clone()));
+    result
+}
+
+static GLOB_CACHE: std::sync::OnceLock<std::sync::RwLock<std::collections::HashMap<String, std::sync::Arc<Vec<GlobMatch>>>>> =
+    std::sync::OnceLock::new();
+
+fn glob_cache() -> &'static std::sync::RwLock<std::collections::HashMap<String, std::sync::Arc<Vec<GlobMatch>>>> {
+    GLOB_CACHE.get_or_init(Default::default)
+}
+
+pub fn clear_cache() {
+    glob_cache().write().unwrap().clear();
+}
+
+fn expand_uncached(project_dir: &str, pattern: &str, prune: &[SpecMatcher]) -> Vec<GlobMatch> {
     let start = std::time::Instant::now();
     let pattern = paths::fix_separators(pattern);
     let segs: Vec<&str> = pattern.split(paths::SEP).collect();
@@ -159,6 +190,33 @@ impl Walker<'_> {
                 }
             }
         }
+    }
+}
+
+/// A set of Exclude/Remove/Update specs: literal paths are hashed (item lists like `Remove="@(Compile)"` can have
+/// thousands of entries), wildcard patterns are tested in order.
+#[derive(Default)]
+pub struct SpecSet {
+    literals: std::collections::HashSet<String>,
+    patterns: Vec<SpecMatcher>,
+}
+
+impl SpecSet {
+    pub fn push(&mut self, m: SpecMatcher) {
+        match m {
+            SpecMatcher::Literal(k) => {
+                self.literals.insert(k);
+            }
+            p => self.patterns.push(p),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.literals.is_empty() && self.patterns.is_empty()
+    }
+
+    pub fn matches(&self, full_path: &str, full_path_key: &str) -> bool {
+        self.literals.contains(full_path_key) || self.patterns.iter().any(|m| m.matches(full_path, full_path_key))
     }
 }
 

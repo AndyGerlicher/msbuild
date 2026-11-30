@@ -199,6 +199,7 @@ fn fs_cache() -> &'static std::sync::RwLock<std::collections::HashMap<String, u8
 pub fn clear_fs_cache() {
     fs_cache().write().unwrap().clear();
     dir_cache().write().unwrap().clear();
+    crate::glob::clear_cache();
 }
 
 pub type DirListing = std::sync::Arc<(Vec<String>, Vec<String>)>;
