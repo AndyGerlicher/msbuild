@@ -172,6 +172,8 @@ item evaluation timings.
 * Predictors that only support `ProjectInstance` (several QuickBuild-specific ones) can't run on native evaluations
   until they're migrated to `IProjectData`. The same applies to other QuickBuild parser code that reads
   `ProjectInstance`s directly.
-* Task lookups are one query per target whose tasks a predictor reads (~130 per node on the customer repo). Batching
-  them per node would remove most of the remaining per-query overhead.
+* Native predictions now run faster than managed (QuickBuild repo 0.57 s vs 0.64 s; customer repo 4.9–5.0 s vs
+  5.3–5.8 s), so remaining prediction time is mostly the predictors themselves. Target headers carry task names, so
+  hosts fetch task conditions and parameters only for targets with tasks of interest (customer repo: 295k → 3.4k
+  target queries).
 * Unix paths (`\` → `/` adjustment in property values) are not emulated yet; development and validation were on Windows.
