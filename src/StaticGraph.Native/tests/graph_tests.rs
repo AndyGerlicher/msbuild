@@ -236,6 +236,7 @@ fn sessions_answer_queries_on_retained_evaluations() {
     let build = headers.targets.iter().find(|t| t.name == "Build").unwrap();
     assert_eq!(build.depends_on_targets, "Init");
     assert!(build.tasks.is_empty(), "headers omit tasks");
+    assert_eq!(build.task_names.iter().map(|&i| headers.names[i as usize].as_str()).collect::<Vec<_>>(), ["Copy"]);
     assert_eq!(headers.files[build.file as usize], p);
 
     let Answer::Target(lookup) = session.query(QueryKind::Target, "", "build") else { panic!() };

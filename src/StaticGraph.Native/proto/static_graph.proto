@@ -114,7 +114,7 @@ enum QueryKind {
   QUERY_KIND_PROJECT = 1;
   // One target (by name in Query.value), with its tasks.
   QUERY_KIND_TARGET = 2;
-  // All targets without their tasks.
+  // All targets with task names only (no task conditions or parameters).
   QUERY_KIND_TARGET_HEADERS = 3;
   // Final items of Query.item_type.
   QUERY_KIND_ITEMS = 4;
@@ -156,7 +156,11 @@ message Target {
   string after_targets = 5;
   // Index into the enclosing message's files (the file that defines the target and its tasks).
   uint32 file = 6;
+  // Full tasks (QUERY_KIND_TARGET only).
   repeated Task tasks = 7;
+  // Task names in order, as indexes into TargetList.names (QUERY_KIND_TARGET_HEADERS only), so hosts can skip
+  // fetching targets that have no tasks of interest.
+  repeated uint32 task_names = 8;
 }
 
 message TargetLookup {
@@ -168,6 +172,7 @@ message TargetLookup {
 message TargetList {
   repeated Target targets = 1;
   repeated string files = 2;
+  repeated string names = 3;
 }
 
 message Item {

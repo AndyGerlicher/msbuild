@@ -217,6 +217,8 @@ pub struct Target {
     pub file: u32,
     #[prost(message, repeated, tag = "7")]
     pub tasks: Vec<Task>,
+    #[prost(uint32, repeated, tag = "8")]
+    pub task_names: Vec<u32>,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -235,6 +237,8 @@ pub struct TargetList {
     pub targets: Vec<Target>,
     #[prost(string, repeated, tag = "2")]
     pub files: Vec<String>,
+    #[prost(string, repeated, tag = "3")]
+    pub names: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]

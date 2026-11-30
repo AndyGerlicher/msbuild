@@ -107,13 +107,13 @@ impl Session {
                     .iter()
                     .rev()
                     .find(|(n, _)| crate::ci::eq_ignore_case(n.as_str(), &q.value))
-                    .map(|(n, d)| target_message(n.as_str(), d, &mut files, true));
+                    .map(|(n, d)| target_message(n.as_str(), d, &mut files, None));
                 ("target", Answer::Target(proto::TargetLookup { found: target.is_some(), target, files: files.into_strings() }))
             }
             QueryKind::TargetHeaders => {
-                let mut files = StringTable::default();
-                let targets = st.targets.iter().map(|(n, d)| target_message(n.as_str(), d, &mut files, false)).collect();
-                ("targetHeaders", Answer::Targets(proto::TargetList { targets, files: files.into_strings() }))
+                let (mut files, mut names) = (StringTable::default(), StringTable::default());
+                let targets = st.targets.iter().map(|(n, d)| target_message(n.as_str(), d, &mut files, Some(&mut names))).collect();
+                ("targetHeaders", Answer::Targets(proto::TargetList { targets, files: files.into_strings(), names: names.into_strings() }))
             }
             QueryKind::Items => {
                 let t = std::time::Instant::now();
@@ -169,14 +169,14 @@ impl Session {
     }
 }
 
-fn target_message(name: &str, def: &TargetDef, files: &mut StringTable, with_tasks: bool) -> proto::Target {
+/// A target message: with `header_names`, task names only (interned there); otherwise full tasks.
+fn target_message(name: &str, def: &TargetDef, files: &mut StringTable, header_names: Option<&mut StringTable>) -> proto::Target {
     let el = &def.el;
-    let tasks = if !with_tasks {
-        Vec::new()
+    let task_elements = el.children.iter().filter(|c| !matches!(&*c.name, "PropertyGroup" | "ItemGroup" | "OnError"));
+    let (tasks, task_names) = if let Some(names) = header_names {
+        (Vec::new(), task_elements.map(|t| names.intern(&t.name)).collect())
     } else {
-        el.children
-            .iter()
-            .filter(|c| !matches!(&*c.name, "PropertyGroup" | "ItemGroup" | "OnError"))
+        let tasks = task_elements
             .map(|t| proto::Task {
                 name: t.name.to_string(),
                 condition: t.condition().to_string(),
@@ -187,7 +187,8 @@ fn target_message(name: &str, def: &TargetDef, files: &mut StringTable, with_tas
                     .map(|(n, v)| (n.to_string(), v.to_string()))
                     .collect(),
             })
-            .collect()
+            .collect();
+        (tasks, Vec::new())
     };
     proto::Target {
         name: name.to_string(),
@@ -197,6 +198,7 @@ fn target_message(name: &str, def: &TargetDef, files: &mut StringTable, with_tas
         after_targets: el.attr("AfterTargets").unwrap_or("").to_string(),
         file: files.intern(&def.file.path),
         tasks,
+        task_names,
     }
 }
 
