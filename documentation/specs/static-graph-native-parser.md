@@ -166,6 +166,36 @@ can be replayed with `msbuild-graph --request <file>`. Add `--session-items None
 and query those item types for every node in parallel, the way a host running predictors does. The output includes
 item evaluation timings.
 
+## Parse-result caching: file-access fingerprints (experiment)
+
+A host can cache its parse result (graph + predictions) and reuse it while nothing the evaluation observed has
+changed. The evaluator records every content read (project/import XML, `ReadAllText`, global.json), existence probe and
+directory listing (globs, wildcard imports). `msbuild-graph ... --fingerprint-out fp.json` writes that set;
+`--validate fp.json` times re-validating it; `--usn-checkpoint fp.json` / `--usn-validate fp.json` (Windows) validate
+by reading the USN journal since a checkpoint instead.
+
+The customer repo (2213 nodes) touches 6074 files read (33.8 MB), 16124 probes (13410 missing) and 36724 listed
+directories. Validation times (warm, 24 logical cores), against ~9 s for the whole QuickBuild parse:
+
+| Mode | Sequential | Parallel |
+|---|---|---|
+| Stat each path (dir mtime for listings) | 836 ms | 558 ms |
+| One enumeration per parent directory | 889 ms | 300 ms |
+| Re-list listed directories | 2.0 s | 0.98 s |
+| Content hashes + re-list (timestamp independent) | 2.3 s | 1.0 s |
+| USN journal since checkpoint | 4–10 ms | |
+
+The journal check reads ~95k records in ~10 ms and needs no elevation (`FSCTL_READ_UNPRIVILEGED_USN_JOURNAL`).
+Unprivileged reads omit file names, so it records file ids of every existing dependency and its ancestors: a record
+for one of those ids, an entry change in a listed directory, or the creation of a probed-missing name (resolved with
+`OpenFileById`) invalidates. A QuickBuild parse and an edit-and-build of a project caused no invalidations; changed
+reads, new files in globbed directories and created probe targets were detected.
+
+Open items for a real implementation: checkpoint the journal before parsing; also fingerprint environment variables,
+global properties, SDK resolver results and the host's own file accesses (managed predictors); listings of wildcard
+imports (e.g. NuGet's `obj\<project>.*.props`) invalidate on any new entry unless matched against the pattern; a
+cross-machine cache needs content-based keys (hashes or source control tree ids), not the journal.
+
 ## Known gaps / next steps
 
 * Solution entry points; `MatchOnMetadata`; registry properties (empty); some property functions (reported as `Unsupported`).
