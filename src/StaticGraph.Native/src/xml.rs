@@ -58,6 +58,7 @@ fn decode(bytes: Vec<u8>, path: &str) -> Result<String> {
 }
 
 pub fn parse_file(path: &str) -> Result<ProjectFile> {
+    paths::record_read(path);
     let bytes = std::fs::read(path).map_err(|e| EvalError::invalid(format!("Could not read project file: {e}")).in_file(path))?;
     let text = decode(bytes, path)?;
     parse_str(path, &text)

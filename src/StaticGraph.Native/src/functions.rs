@@ -607,7 +607,9 @@ pub fn call_static(ctx: &CallCtx, type_name: &str, method: &str, args: Option<&[
             !p.is_empty() && paths::file_exists(&resolve(ctx, p))
         }),
         ("io.file", "readalltext") => {
-            Val::Str(std::fs::read_to_string(resolve(ctx, arg(args, 0, &f)?)).map_err(|e| EvalError::invalid(format!("{f}: {e}")))?)
+            let p = resolve(ctx, arg(args, 0, &f)?);
+            paths::record_read(&p);
+            Val::Str(std::fs::read_to_string(p).map_err(|e| EvalError::invalid(format!("{f}: {e}")))?)
         }
         ("io.directory", "exists") => Val::Bool({
             let p = arg(args, 0, &f)?;

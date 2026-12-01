@@ -207,6 +207,7 @@ impl SdkResolver {
             }
         };
         let result = found.and_then(|f| {
+            paths::record_read(&f);
             let text = std::fs::read_to_string(f).ok()?;
             let v: serde_json::Value = serde_json::from_str(&text).ok()?;
             let sdks = v.get("msbuild-sdks")?.as_object()?;

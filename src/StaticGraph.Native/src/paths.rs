@@ -188,9 +188,9 @@ pub fn path_key(p: &str) -> String {
 static FS_CACHE: std::sync::OnceLock<std::sync::RwLock<std::collections::HashMap<String, u8>>> = std::sync::OnceLock::new();
 pub static FS_PROBES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-const KIND_NONE: u8 = 0;
-const KIND_FILE: u8 = 1;
-const KIND_DIR: u8 = 2;
+pub const KIND_NONE: u8 = 0;
+pub const KIND_FILE: u8 = 1;
+pub const KIND_DIR: u8 = 2;
 
 fn fs_cache() -> &'static std::sync::RwLock<std::collections::HashMap<String, u8>> {
     FS_CACHE.get_or_init(Default::default)
@@ -199,7 +199,37 @@ fn fs_cache() -> &'static std::sync::RwLock<std::collections::HashMap<String, u8
 pub fn clear_fs_cache() {
     fs_cache().write().unwrap().clear();
     dir_cache().write().unwrap().clear();
+    file_reads().lock().unwrap().clear();
     crate::glob::clear_cache();
+}
+
+static FILE_READS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+
+fn file_reads() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    FILE_READS.get_or_init(Default::default)
+}
+
+/// Records a file whose content the evaluation depends on (project/import XML, ReadAllText, global.json).
+pub fn record_read(p: &str) {
+    file_reads().lock().unwrap().insert(p.to_string());
+}
+
+/// Everything the evaluator observed from the file system since the last `clear_fs_cache`:
+/// content reads, existence probes (path, kind) and directory listings.
+pub struct FsAccesses {
+    pub reads: Vec<String>,
+    pub probes: Vec<(String, u8)>,
+    pub listings: Vec<(String, DirListing)>,
+}
+
+pub fn fs_accesses() -> FsAccesses {
+    let mut reads: Vec<String> = file_reads().lock().unwrap().iter().cloned().collect();
+    let mut probes: Vec<(String, u8)> = fs_cache().read().unwrap().iter().map(|(k, v)| (k.clone(), *v)).collect();
+    let mut listings: Vec<(String, DirListing)> = dir_cache().read().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    reads.sort();
+    probes.sort();
+    listings.sort_by(|a, b| a.0.cmp(&b.0));
+    FsAccesses { reads, probes, listings }
 }
 
 pub type DirListing = std::sync::Arc<(Vec<String>, Vec<String>)>;

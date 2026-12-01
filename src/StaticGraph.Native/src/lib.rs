@@ -16,6 +16,7 @@ pub mod escape;
 pub mod evaluator;
 pub mod expander;
 pub mod ffi;
+pub mod fingerprint;
 pub mod frameworks;
 pub mod functions;
 pub mod glob;
