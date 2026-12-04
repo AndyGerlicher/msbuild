@@ -2017,6 +2017,10 @@ Utilization:          {0} Average Utilization: {1:###.0}</value>
   <data name="StaticGraphConstructionMetrics" xml:space="preserve">
     <value>Static graph loaded in {0} seconds: {1} nodes, {2} edges</value>
   </data>
+  <data name="StaticGraphNativeConstructionMetrics" xml:space="preserve">
+    <value>Native (Rust) static graph loaded in {0} seconds: {1} nodes, {2} edges ({3}x faster, {4})</value>
+    <comment>{0} seconds, {1} node count, {2} edge count, {3} speedup over the managed graph, {4} comparison summary. Prototype diagnostics; MSBUILDNATIVEGRAPHVALIDATION only.</comment>
+  </data>
   <data name="IsolatedContextDoesNotSupportFileSystem" xml:space="preserve">
     <value>EvaluationContext objects created with SharingPolicy.Isolated or SharingPolicy.SharedSDKCache do not support being passed an MSBuildFileSystemBase file system.</value>
   </data>

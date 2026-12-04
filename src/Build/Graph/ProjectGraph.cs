@@ -71,6 +71,11 @@ namespace Microsoft.Build.Graph
         public GraphConstructionMetrics ConstructionMetrics { get; private set; }
 
         /// <summary>
+        /// Native (Rust) shadow graph comparison, when MSBUILDNATIVEGRAPHVALIDATION is enabled.
+        /// </summary>
+        internal NativeStaticGraphValidation.Result NativeValidationResult { get; private set; }
+
+        /// <summary>
         /// Various metrics on graph construction.
         /// </summary>
         public readonly struct GraphConstructionMetrics
@@ -450,6 +455,12 @@ namespace Microsoft.Build.Graph
                 throw new ArgumentOutOfRangeException(nameof(options.DegreeOfParallelism), "DegreeOfParallelism must be greater than zero.");
             }
 
+            // The native graph is built first so it runs against a cold file-system cache and the managed timing below
+            // is unaffected.
+            NativeStaticGraphValidation.NativeAttempt nativeAttempt = NativeStaticGraphValidation.CurrentMode != NativeStaticGraphValidation.Mode.Off
+                ? NativeStaticGraphValidation.BuildNative(options)
+                : null;
+
             var measurementInfo = BeginMeasurement();
 
             ProjectInstanceFactoryFunc projectInstanceFactory = options.ProjectInstanceFactoryFunc;
@@ -469,7 +480,7 @@ namespace Microsoft.Build.Graph
                 options.Mode,
                 cancellationToken);
 
-            if (NativeStaticGraphValidation.CurrentMode != NativeStaticGraphValidation.Mode.Off)
+            if (nativeAttempt is not null)
             {
                 try
                 {
@@ -477,7 +488,7 @@ namespace Microsoft.Build.Graph
                 }
                 catch (Exception e)
                 {
-                    NativeStaticGraphValidation.Validate(managed: null, options, e);
+                    NativeStaticGraphValidation.Validate(managed: null, options, e, nativeAttempt);
                     throw;
                 }
             }
@@ -496,9 +507,9 @@ namespace Microsoft.Build.Graph
 
             ConstructionMetrics = EndMeasurement();
 
-            if (NativeStaticGraphValidation.CurrentMode != NativeStaticGraphValidation.Mode.Off)
+            if (nativeAttempt is not null)
             {
-                NativeStaticGraphValidation.Validate(this, options, managedException: null);
+                NativeValidationResult = NativeStaticGraphValidation.Validate(this, options, managedException: null, nativeAttempt);
             }
 
             (Stopwatch Timer, string ETWArgs) BeginMeasurement()

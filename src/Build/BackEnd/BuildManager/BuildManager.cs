@@ -2499,6 +2499,20 @@ namespace Microsoft.Build.Execution
                     projectGraph.ConstructionMetrics.NodeCount,
                     projectGraph.ConstructionMetrics.EdgeCount));
 
+            if (projectGraph.NativeValidationResult is { Native: { Error: null } native } nativeResult)
+            {
+                double managedSeconds = projectGraph.ConstructionMetrics.ConstructionTime.TotalSeconds;
+                double nativeSeconds = nativeResult.NativeWallTime.TotalSeconds;
+                LogMessage(
+                    ResourceUtilities.FormatResourceStringIgnoreCodeAndKeyword(
+                        "StaticGraphNativeConstructionMetrics",
+                        Math.Round(nativeSeconds, 3),
+                        native.Nodes.Count,
+                        native.Edges.Count,
+                        nativeSeconds > 0 ? Math.Round(managedSeconds / nativeSeconds, 1) : 0,
+                        nativeResult.Matched ? "identical to the MSBuild graph" : $"{nativeResult.Differences.Count} difference(s) from the MSBuild graph"));
+            }
+
             Dictionary<ProjectGraphNode, BuildResult>? resultsPerNode = null;
 
             if (submission.BuildRequestData.GraphBuildOptions.Build)

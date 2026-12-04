@@ -44,24 +44,50 @@ internal static class NativeStaticGraphValidation
 
     internal sealed record Result(bool Matched, bool Unsupported, IReadOnlyList<string> Differences, NativeStaticGraph? Native)
     {
+        /// <summary>Wall-clock time of the native graph construction, including request creation and interop.</summary>
+        public TimeSpan NativeWallTime { get; init; }
+
         public string Summary => Matched
             ? "native graph matches"
             : Unsupported ? $"native graph unsupported: {Differences[0]}" : $"native graph mismatch:{Environment.NewLine}  {string.Join(Environment.NewLine + "  ", Differences)}";
     }
 
+    /// <summary>The native graph built ahead of the managed one, or the exception building it threw.</summary>
+    internal sealed record NativeAttempt(NativeStaticGraph? Native, Exception? Error, TimeSpan WallTime);
+
     /// <summary>
-    /// Called from the <see cref="ProjectGraph"/> constructor. <paramref name="managedException"/> is set if managed
-    /// graph construction failed, in which case the native parser is expected to fail too.
+    /// Builds the native graph for <paramref name="options"/>, or returns null when validation does not apply
+    /// (disabled, solutions, library unavailable).
     /// </summary>
-    internal static void Validate(ProjectGraph? managed, ProjectGraphOptions options, Exception? managedException)
+    internal static NativeAttempt? BuildNative(ProjectGraphOptions options)
     {
-        Mode mode = CurrentMode;
-        if (mode == Mode.Off
+        if (CurrentMode == Mode.Off
             || options.EntryPoints.Any(e => IsSolution(e.ProjectFile))
             || !NativeStaticGraph.IsAvailable(out _))
         {
-            return;
+            return null;
         }
+
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            NativeStaticGraph native = NativeStaticGraph.Build(options.EntryPoints, options.ProjectCollection, entryTargets: null, options.Mode, options.DegreeOfParallelism);
+            return new NativeAttempt(native, null, timer.Elapsed);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            return new NativeAttempt(null, e, timer.Elapsed);
+        }
+    }
+
+    /// <summary>
+    /// Called from the <see cref="ProjectGraph"/> constructor with the result of <see cref="BuildNative"/>.
+    /// <paramref name="managedException"/> is set if managed graph construction failed, in which case the native parser
+    /// is expected to fail too.
+    /// </summary>
+    internal static Result Validate(ProjectGraph? managed, ProjectGraphOptions options, Exception? managedException, NativeAttempt attempt)
+    {
+        Mode mode = CurrentMode;
 
         // A custom ProjectInstance factory may legitimately change evaluation (global properties, load settings), so
         // graphs built with one are compared and reported, but never fail the build.
@@ -71,24 +97,33 @@ internal static class NativeStaticGraphValidation
         }
 
         Result result;
-        try
+        if (attempt.Native is null)
         {
-            NativeStaticGraph native = NativeStaticGraph.Build(options.EntryPoints, options.ProjectCollection, entryTargets: null, options.Mode, options.DegreeOfParallelism);
-            result = managed is null
-                ? CompareFailure(managedException!, native)
-                : Compare(managed, managed.GetTargetLists(null), native);
+            result = new Result(false, false, [$"native graph construction threw: {attempt.Error}"], null);
         }
-        catch (Exception e) when (e is not OutOfMemoryException)
+        else
         {
-            result = new Result(false, false, [$"native graph construction threw: {e}"], null);
+            try
+            {
+                result = managed is null
+                    ? CompareFailure(managedException!, attempt.Native)
+                    : Compare(managed, managed.GetTargetLists(null), attempt.Native);
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                result = new Result(false, false, [$"native graph comparison threw: {e}"], attempt.Native);
+            }
         }
 
+        result = result with { NativeWallTime = attempt.WallTime };
         Report(options, result, managedException);
 
         if ((mode == Mode.Throw && !result.Matched && !result.Unsupported) || (mode == Mode.Strict && !result.Matched))
         {
             throw new InvalidOperationException(result.Summary, managedException);
         }
+
+        return result;
     }
 
     private static bool IsSolution(string path) =>
@@ -235,7 +270,12 @@ internal static class NativeStaticGraphValidation
         string? log = Environment.GetEnvironmentVariable(LogEnvironmentVariable);
         if (string.IsNullOrEmpty(log))
         {
-            Console.Error.WriteLine($"[native static graph] {result.Summary}");
+            // Matches are reported by the build (see BuildManager); only surface problems here.
+            if (!result.Matched)
+            {
+                Console.Error.WriteLine($"[native static graph] {result.Summary}");
+            }
+
             return;
         }
 
