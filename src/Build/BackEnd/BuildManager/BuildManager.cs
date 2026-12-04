@@ -2502,7 +2502,7 @@ namespace Microsoft.Build.Execution
             if (projectGraph.NativeValidationResult is { Native: { Error: null } native } nativeResult)
             {
                 double managedSeconds = projectGraph.ConstructionMetrics.ConstructionTime.TotalSeconds;
-                double nativeSeconds = nativeResult.NativeWallTime.TotalSeconds;
+                double nativeSeconds = native.ElapsedMilliseconds / 1000;
                 LogMessage(
                     ResourceUtilities.FormatResourceStringIgnoreCodeAndKeyword(
                         "StaticGraphNativeConstructionMetrics",

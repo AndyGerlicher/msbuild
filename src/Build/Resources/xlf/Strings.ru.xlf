@@ -1138,9 +1138,9 @@ Errors: {3}</source>
     </note>
       </trans-unit>
       <trans-unit id="StaticGraphNativeConstructionMetrics">
-        <source>Native (Rust) static graph loaded in {0} seconds: {1} nodes, {2} edges ({3}x faster, {4})</source>
-        <target state="new">Native (Rust) static graph loaded in {0} seconds: {1} nodes, {2} edges ({3}x faster, {4})</target>
-        <note>{0} seconds, {1} node count, {2} edge count, {3} speedup over the managed graph, {4} comparison summary. Prototype diagnostics; MSBUILDNATIVEGRAPHVALIDATION only.</note>
+        <source>Native (Rust) static graph parsed in {0} seconds: {1} nodes, {2} edges ({3}x faster, {4})</source>
+        <target state="new">Native (Rust) static graph parsed in {0} seconds: {1} nodes, {2} edges ({3}x faster, {4})</target>
+        <note>{0} seconds spent in the native parser (excludes request setup and interop), {1} node count, {2} edge count, {3} speedup over the managed graph, {4} comparison summary. Prototype diagnostics; MSBUILDNATIVEGRAPHVALIDATION only.</note>
       </trans-unit>
       <trans-unit id="StaticGraphSolutionLoaderEncounteredSolutionWarningsAndErrors">
         <source>MSB4262: Solution file "{0}" contains the following warnings and errors:
