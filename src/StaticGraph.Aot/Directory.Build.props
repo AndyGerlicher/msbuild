@@ -1,0 +1,15 @@
+<Project>
+  <!-- Standalone prototype: intentionally does not import the repo's Arcade-based Directory.Build.props. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>preview</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- ValueStringBuilder.ToString() returns its pooled buffer. -->
+    <NoWarn>$(NoWarn);CA2000</NoWarn>
+    <ArtifactsPath>$(MSBuildThisFileDirectory)..\..\artifacts\StaticGraph.Aot</ArtifactsPath>
+  </PropertyGroup>
+</Project>
+

@@ -243,6 +243,17 @@ impl<'t> Parser<'t> {
     }
 }
 
+/// Parsed condition trees by condition text, shared by all evaluations of a graph construction.
+pub type ConditionCache = std::sync::RwLock<std::collections::HashMap<String, std::sync::Arc<Parsed>>>;
+
+#[derive(Debug)]
+pub struct Parsed(Node);
+
+fn cache_disabled() -> bool {
+    static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DISABLED.get_or_init(|| std::env::var("MSBUILD_GRAPH_NO_CONDITION_CACHE").is_ok_and(|v| v == "1"))
+}
+
 fn parse(cond: &str) -> Result<Node> {
     let toks = tokenize(cond)?;
     let mut p = Parser { toks: &toks, pos: 0, cond };
@@ -289,9 +300,19 @@ impl ConditionEvaluator<'_, '_> {
         if trimmed.is_empty() {
             return Ok(true);
         }
-        // Fast path for the extremely common `'$(X)' == 'literal'` shapes is subsumed by parsing; parsing is cheap.
-        let node = parse(trimmed)?;
-        self.eval_bool(&node, cond)
+        if cache_disabled() {
+            return self.eval_bool(&parse(trimmed)?, cond);
+        }
+        let cached = self.expander.env.conditions.read().unwrap().get(trimmed).cloned();
+        let node = match cached {
+            Some(n) => n,
+            None => {
+                let n = std::sync::Arc::new(Parsed(parse(trimmed)?));
+                self.expander.env.conditions.write().unwrap().insert(trimmed.to_string(), n.clone());
+                n
+            }
+        };
+        self.eval_bool(&node.0, cond)
     }
 
     fn expand(&self, s: &str) -> Result<String> {

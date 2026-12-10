@@ -196,6 +196,41 @@ global properties, SDK resolver results and the host's own file accesses (manage
 imports (e.g. NuGet's `obj\<project>.*.props`) invalidate on any new entry unless matched against the pattern; a
 cross-machine cache needs content-based keys (hashes or source control tree ids), not the journal.
 
+## C# Native AOT port
+
+[`src/StaticGraph.Aot`](../../src/StaticGraph.Aot) is a .NET 11 Native AOT port of the Rust parser, written to compare
+the two. It's a standalone rewrite (no code shared with MSBuild) that uses current .NET constructs: span-based XML
+parsing, `SearchValues`, stack/pool-backed string building, `FileSystemEnumerable` listings, `GetFileAttributesW` probes,
+`ConcurrentDictionary` caches and a dedicated worker pool. It also caches parsed conditions; the same cache was added
+to the Rust parser so the comparison is like for like (it made no measurable difference there). It has the same CLI
+flags, JSON request and JSON response as `msbuild-graph`.
+
+Parity: identical graphs (nodes and ids, edges, edge items/targets, node types, default targets, target lists) on the
+MSBuild repo (33 entry projects, 99 nodes), QuickBuild (227 nodes; also Full mode with `-t:Build;Pack`, extra
+properties and six item types with metadata) and the customer repo (2213 nodes / 67211 edges; also with five item
+types including Compile/None/Content globs: 72 MB of JSON). The Rust graph tests are ported (15 tests).
+
+Graph construction, in-process, single graph (first run in a fresh process, best of 3 processes; 24 logical cores):
+
+| Repo | Rust | C# Native AOT | Speedup | Whole process (Rust / AOT) |
+|---|---|---|---|---|
+| MSBuild repo (99 nodes) | 102 ms | 32 ms | 3.1x | 140 / 76 ms |
+| QuickBuild (227 nodes) | 124 ms | 40 ms | 3.1x | 164 / 82 ms |
+| Customer repo (2213 nodes) | 983 ms | 489 ms | 2.0x | 1050 / 655 ms |
+
+Repeated graph builds in one process: customer repo min 267 ms (AOT) vs 983 ms (Rust). With all of Compile/None/Content
+evaluated (I/O bound: 36.9k directory listings) the AOT build is ~1.3x faster.
+
+Cumulative CPU per phase on the customer repo (both use ~17 cores effectively): property/import evaluation (pass 1)
+8.1 s (AOT) vs 14.0 s (Rust); XML parsing 1.3 s vs 1.0 s; items 0.67 s vs 0.51 s; globbing 0.27 s vs 0.13 s. So the
+difference is in expression expansion and property evaluation, not I/O; the Rust parser's per-byte case-insensitive
+SipHash hashing in its property tables and the extra `String` copies in expansion are the likely candidates (not
+profiled).
+
+GC configuration dominates the AOT results: workstation GC makes the customer repo ~3x slower (1.47 s), and DATAS
+(the .NET 9+ default for Server GC) costs 1.3x there and 2.5-3x on the smaller repos, so the project sets Server GC with
+`GarbageCollectionAdaptationMode=0`.
+
 ## Known gaps / next steps
 
 * Solution entry points; `MatchOnMetadata`; registry properties (empty); some property functions (reported as `Unsupported`).

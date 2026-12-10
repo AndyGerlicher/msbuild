@@ -16,11 +16,13 @@ pub struct FnEnv {
     pub sdks_path: String,
     /// Functions that were approximated rather than faithfully implemented (reported as warnings).
     pub approximations: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// Parsed conditions shared by all evaluations of a graph construction (imports repeat the same conditions).
+    pub conditions: crate::condition::ConditionCache,
 }
 
 impl FnEnv {
     pub fn new(tools_path: String, extensions_path: String, sdks_path: String) -> Self {
-        FnEnv { tools_path, extensions_path, sdks_path, approximations: Default::default() }
+        FnEnv { tools_path, extensions_path, sdks_path, approximations: Default::default(), conditions: Default::default() }
     }
 
     fn approximate(&self, f: &str) {
